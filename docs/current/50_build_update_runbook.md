@@ -141,6 +141,19 @@ cp build/Pixhawk6C/bin/ardurover.apj /mnt/d/usv_ws/ardurover.apj
 
 生成固件后按现场刷写流程导入 Pixhawk 6C。禁止在 Windows PowerShell 中直接假定 waf 构建可用。
 
+#### 现场 LOITER 快速回退方案
+
+为避免现场验证期间飞控控制律异常影响采集作业，提供两层快速回退手段：
+
+1. **水面免刷机秒级热回退（首选，无需拆舱/重启）**：
+   - 在 QGC 参数表将 `LOIT_USV_MODE` 设为 `0`，下一控制周期（约 `2.5 ms`）即切回未改动过的原版 ArduRover `ModeLoiter::update()`；恢复新版平滑驻留仅需改回 `1`。
+2. **岸基 USB 纯净原版固件一键切换（物理级兜底）**：
+   - 根目录提供 `switch_ardurover_firmware.bat`（或 `python -B docs/tools/switch_ardurover_firmware.py`），在 `.usv_run/firmware/baseline/`（`4ad40782` 纯净原版基线）与 `.usv_run/firmware/loiter/`（特性分支新版）之间校验 `APJFWv1` / `board_id=56` / `SHA-256` 后切换写入 `ardurover.apj`：
+     - 切换回原版基线：`switch_ardurover_firmware.bat baseline`
+     - 切换回新版固件：`switch_ardurover_firmware.bat loiter`
+     - 查看当前激活镜像：`switch_ardurover_firmware.bat status`
+   - 使用 QGC「自定义固件文件」刷写 `ardurover.apj` 后，在 QGC 固件/版本信息核对 `git_identity`（`baseline` 为 `4ad40782`，`loiter` 为新版提交短哈希）。
+
 ## DetFirmware / ESP32
 
 当前事实源：`DetFirmware/`。构建方式以该仓库内 PlatformIO/Arduino 配置为准。验证重点：
