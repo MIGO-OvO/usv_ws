@@ -114,5 +114,5 @@ Web 直接启动的记录通过现有 samples API 读取；它不经过 trigger 
 
 - Python 离线测试不能替代 ROS 多进程、硬件动作、GNSS 精度、Qt 和飞控编译/无线链路验收。
 - 本次沿用 Web 持久化架构：现场必须运行 Web 记录服务；`/usv/sample_record` 是非 latched ROS 事件，无独立持久化重放队列。Web 掉线/进程崩溃仍可能漏档；UUID 去重不等于跨进程崩溃 exactly-once。
-- 冻结的是主机下发采样开始前的最新有效位置，不是检测装置硬件曝光/取水的 PPS 触发时刻；需要亚秒硬件同步时须另行设计时间同步和取水延迟标定。
+- 冻结的是主机下发采样开始前的最新有效位置，用于定点采样与记录开始参考；连续走航模式下采用单次连续 `sample_window` + 全任务无截断高频 GNSS 轨迹 `raw/<mission_id>/gnss_track.jsonl`（含任务开始前 10 分钟预缓存 `preroll` 点与 GPS 丢失边沿标记），随任务 ZIP/API 导出为 `track.csv`（含 `received_at_ms`、`wgs84_lat`、`wgs84_lng`、`valid`、`preroll`），配合 `raw.csv` 中单调 `received_at_ms` 与 `loop_index`，供 `microdroplet-spectrum-analyzer` 按持久化延迟参数 $\tau_1$（进样口→四通混合）+ $\tau_2$（四通→检测器）线性插值回推每个高平台对应的采样位置（1 个高平台 = 1 个采样点）。
 - 水质无配置标定或没有有效数据时保留 null；不从上一次采样拷贝浓度。

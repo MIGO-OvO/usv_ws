@@ -305,8 +305,14 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 - 数据中心按开始上下文与关联终态生成 `sample_windows[]`；raw frame 不写入 mission JSON，只保存相对路径与摘要。
 - 任务元数据采用同目录临时文件 + `fsync` + 原子替换；raw JSONL 周期同步并在窗口关闭时强制同步。正常结束状态为 `completed`，服务重启后未结束任务标记为 `interrupted`。
 - 航点采样配置 CRUD。
-- 采样窗口 API：`GET /api/data/mission/<id>/samples`、`GET /api/data/mission/<id>/sample/<sample_id>`、`GET /api/data/mission/<id>/sample/<sample_id>/raw?limit=2000&offset=0`、`POST /api/data/mission/<id>/sample/<sample_id>/manual-result`。
-- 整任务归档：`GET /api/data/mission/<id>/archive` 下载 ZIP，包含任务 JSON、摘要 CSV、各采样窗口 JSONL 与原始帧 CSV。
+- 采样窗口 API：`GET /api/data/mission/<id>/samples`、`GET /api/data/mission/<id>/sample/<sample_id>`、`GET /api/data/mission/<id>/sample/<sample_id>/raw?limit=2000&offset=0`、`GET /api/data/mission/<id>/raw.csv`（含 `loop_index` 与单调 `received_at_ms`）、`GET /api/data/mission/<id>/track.csv`（全任务无截断 GNSS 轨迹，含任务前 10 分钟预缓存）、`POST /api/data/mission/<id>/sample/<sample_id>/manual-result`。
+- 整任务归档：`GET /api/data/mission/<id>/archive` 下载 ZIP，包含任务 JSON、摘要 CSV、`raw.csv`、`track.csv`、各采样窗口 JSONL/CSV 以及 `raw/gnss_track.jsonl`（若存在）。
+
+### 任务级连续进样泵与连续走航采样（Plan A）
+
+- **全自动任务跟随 + 手动兜底**：进入 `AUTO` 且解锁（armed）时，`mavlink_trigger_node` 自动启动任务级 PWM 进样泵会话（`mission_injection_start`，生成 `injection_session_id` 并随 1 Hz `/usv/sampling_owner` 续租，5 秒断租按 `owner_lost` 停输出）；航点切换期间不关闭进样泵，单点预准备 `AutomationPreflight` 通过 `PUMP:STATUS` 检知已在运行并跳过 `PUMP:OFF`，仅补足剩余 `lead_time_s`。
+- **分域停止边界**：正常航点采样或任务中走航片段结束时传 `preserve_injection=True`，`pump_control_node` 仅发 `PIDSTOP` + `XDFV0J0YDFV0J0ZDFV0J0ADFV0J0` 停 4 轴步进电机并保留进样泵；收到 FCU `STATUSTEXT` `"Mission Complete"`、退出 `AUTO` 或上锁（disarm）时调用 `mission_injection_stop` 停进样泵；Web 手动开关进样泵锁存 `manual_override` 不被自动强行覆写；`31011` 急停仍执行全输出 `STOPALL` -> `STOPALL_OK` 并清除进样会话。
+- **连续走航模式**：`31015` 在真实模式下单次 `AutomationPreflight` 后以 `loop_count=0`、`stop_on_finish=False` 连续执行标准交替微泵步序直到 `31016`/`31011`，仅开 1 个 `sample_window` 并随帧记录 `loop_index`；`microdroplet-spectrum-analyzer` 桌面端依据持久化的两段流体延迟 $\tau_1 + \tau_2$ 人工圈定高平台后按“1 个高平台 = 1 个采样点”回推 `track.csv` WGS-84 坐标。
 - 实验模式 Lab：`GET/POST /api/lab/config`、`POST /api/lab/start`、`POST /api/lab/stop`、`GET /api/lab/status`、`GET/POST /api/lab/water-area`、`POST /api/lab/mission`、`POST /api/lab/route/auto-scan`、`POST /api/lab/mission/import-qgc`。
 - 污染物 surface：`GET /api/data/mission/<id>/surface`、`GET /api/map/live/surface`，支持 `metric`、`size`、`power`、`include_lab`、`download`。
 - 日志列表、日志读取、日志下载。
