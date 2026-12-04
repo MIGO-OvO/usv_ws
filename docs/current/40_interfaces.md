@@ -104,7 +104,7 @@ Updated: 2026-11-23
 | 31013 | `request/accepted` | 状态回到 1/2 是异步证据 | `USV_STAT`=1/2 | 5s | 不自动 | 失败用 31011 |
 | 31014 | `request/accepted` | 对应 `terminal` | `USV_STAT`=4 | 5s | 不自动 | 31011 → 重新校准 |
 | 31015 | `request/accepted` | 每个 attempt 一个 `terminal`；成功样本不结束调度 | `USV_STAT`=14 | 5s | 不自动 | 31016 或 31011 |
-| 31016 | `request/accepted`＝走航停止结果 | 关闭走航调度并清理其采样；无走航时幂等成功 | `USV_STAT`→0/9/12/13（活动走航） | 15s | 可重发 | 不证明无关泵输出已停止，不能解除通信锁 |
+| 31016 | `request/accepted`＝走航停止结果 | 关闭走航调度并停走航步进电机（`AUTO` 任务连续进样下保留 `auto_mission` 进样泵；独立走航停进样）；无走航时幂等成功 | `USV_STAT`→0/9/12/13（活动走航） | 15s | 可重发 | 不证明无关泵输出已停止，不能解除通信锁 |
 | 31017 | `request/accepted`＝基线命令成功 | `USV_BSET` 新序号（异步证据） | `USV_BSET`=1 | 5s | 不自动 | 等待有效帧后重设 |
 | 31018 | `request/accepted`＝启动命令成功（配置回显 + `ADS_OK:START`） | 首帧、基线另按真实测量判断 | `USV_ADS` 2→3 | 40s | 不自动 | 无帧时按测量状态处理，不锁船 |
 | 31019 | `request/accepted`＝本次 `ADS_OK:STOP` | accepted 即分光停止结果 | `USV_ADS`=1 | 15s | 可重发 | ADS-only 不证明泵已停止 |
@@ -202,7 +202,7 @@ ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服�
 | 命令 | 停止范围 |
 |---:|---|
 | 31011 | 按现有契约停止采样及相关输出（本次 `STOPALL_OK` 确认） |
-| 31016 | 停止走航调度及其对应采样 |
+| 31016 | 停止走航调度及走航步进清理；`AUTO` 连续进样会话下保留 `auto_mission` 进样泵（独立走航则停全泵） |
 | 31019 | 仅停止分光；若触发采样清理，清理结果单独按真实结果表达 |
 
 `owner_lost`、`watchdog_tripped`、串口断开等实际故障不被“清除状态”伪装成健康：本次 STOP 是否成功与该故障分别表达，恢复条件各自保留。
@@ -277,7 +277,8 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 - 终态以 `/usv/automation_status.sampling_context` 的 attempt_id/source/FCU sample_id 关联；旧或无 ID 终态不能结束新 owned 采样。启动 ACK 前的匹配终态先缓存，启动获准后按 started→terminal 顺序处理；启动拒绝优先。
 - Web 的记录窗口准备和终态清理使用同一生命周期锁；网络启动 RPC 不持此锁。拒绝/取消启动只回滚本次窗口和本次新建文件，不关闭既有 survey/lab 文件；全局停止先发硬件 RPC，再处理记录 I/O。
 - 走航停止取消整个调度（含两次采样间隔），不会自动启动下一轮。明确恢复需要重新开始走航。
-- `/usv/sampling_owner` 每秒续约本地 `attempt_id`；有 ID 的自动化超过 5 秒无匹配 owner 心跳则取消并锁存 `owner_lost`。旧 ID 心跳不续约新采样。Web 端以 2 Hz 续约自身启动的任务。
+- `/usv/sampling_owner` 每秒续约本地 `attempt_id`（及任务级连续进样 `injection_session_id`）；有 ID 的自动化或进样会话超过 5 秒无匹配 owner 心跳则取消并锁存 `owner_lost`（进样会话经 `PIDQUERY -> PUMP:OFF -> PUMP_OK:OFF` 停泵）。旧 ID 心跳不续约新采样。Web 端以 2 Hz 续约自身启动的任务。
+- `/usv/fcu_sampling` 除投递飞控 `31021` 航点采样 START 外，还由 `usv_mavlink_router_bridge.py` 转发规范化后精确匹配 `"mission complete"`（且不含 `USVE1:` 前缀）的 `STATUSTEXT` 为 `action="mission_complete"`，触发 `mavlink_trigger_node` 关闭 `auto_mission` 连续进样与仍在 `AUTO` 下的活动走航。
 - 预启动进样绑定同一 attempt；走航采样间隔仍续约进样 owner，泵端在进样开启而引擎空闲时也检查 owner，避免孤儿进样。attempt ID 是关联标识，不是权限凭证。
 - `STOP`、`STOPALL`、四轴旧停止文本、`manual_stop_all`、Web `/api/motor/stop` 均取消自动化并停止全部输出。重连先取消旧事务，禁止跨设备连接延续采样。
 - 分光无效帧立即清除旧有效平均值；泵控和 bridge 默认 2 秒超时置无效，bridge 健康值超过 5 秒恢复未知。有效性与链路在线分别判定。
@@ -310,9 +311,9 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 
 ### 任务级连续进样泵与连续走航采样（Plan A）
 
-- **全自动任务跟随 + 手动兜底**：进入 `AUTO` 且解锁（armed）时，`mavlink_trigger_node` 自动启动任务级 PWM 进样泵会话（`mission_injection_start`，生成 `injection_session_id` 并随 1 Hz `/usv/sampling_owner` 续租，5 秒断租按 `owner_lost` 停输出）；航点切换期间不关闭进样泵，单点预准备 `AutomationPreflight` 通过 `PUMP:STATUS` 检知已在运行并跳过 `PUMP:OFF`，仅补足剩余 `lead_time_s`。
-- **分域停止边界**：正常航点采样或任务中走航片段结束时传 `preserve_injection=True`，`pump_control_node` 仅发 `PIDSTOP` + `XDFV0J0YDFV0J0ZDFV0J0ADFV0J0` 停 4 轴步进电机并保留进样泵；收到 FCU `STATUSTEXT` `"Mission Complete"`、退出 `AUTO` 或上锁（disarm）时调用 `mission_injection_stop` 停进样泵；Web 手动开关进样泵锁存 `manual_override` 不被自动强行覆写；`31011` 急停仍执行全输出 `STOPALL` -> `STOPALL_OK` 并清除进样会话。
-- **连续走航模式**：`31015` 在真实模式下单次 `AutomationPreflight` 后以 `loop_count=0`、`stop_on_finish=False` 连续执行标准交替微泵步序直到 `31016`/`31011`，仅开 1 个 `sample_window` 并随帧记录 `loop_index`；`microdroplet-spectrum-analyzer` 桌面端依据持久化的两段流体延迟 $\tau_1 + \tau_2$ 人工圈定高平台后按“1 个高平台 = 1 个采样点”回推 `track.csv` WGS-84 坐标。
+- **全自动任务跟随 + 手动兜底**：进入 `AUTO` 且解锁（armed）时，`mavlink_trigger_node` 自动启动任务级 PWM 进样泵会话（`mission_injection_start`，生成 `injection_session_id` 并随 1 Hz `/usv/sampling_owner` 续租，5 秒断租经 `PIDQUERY -> PUMP:OFF -> PUMP_OK:OFF` 停输出并锁存 `owner_lost`）；航点切换期间不关闭进样泵，单点预准备 `AutomationPreflight`（`keep_running=True`）先发只读 `PUMP:STATUS`，仅当确认在运且转速匹配时跳过 `PUMP:OFF` 并按已运行时长折算剩余 `lead_time_s`；若实际为 `OFF` 或转速不匹配，则下发 `PUMP:SET:<speed>` 重启并重置计时以完整等待 `lead_time_s`。
+- **分域停止边界**：正常航点采样完成或 `AUTO` 航线中 `31016`（`survey_stop`）结束走航时传 `preserve_injection=True`，`pump_control_node` 确认 `PIDSTOP -> PID_STOP:ALL`、`XDFV0J0YDFV0J0ZDFV0J0ADFV0J0 -> CMD_OK` 与只读 `PUMP:STATUS` 停 4 轴步进电机并保留 `auto_mission` 进样泵（安全栅栏继续禁止在 `_stop_requested` 下发送 `PUMP:SET`）。收到 FCU `STATUSTEXT`（规范化后精确等于 `"mission complete"` 且排除 `USVE1:`，由 `bridge` 经 `/usv/fcu_sampling` `action="mission_complete"` 转交）、退出 `AUTO` 或上锁（disarm）时调用 `mission_injection_stop` 确认 `PUMP:OFF -> PUMP_OK:OFF`，同时结束仍在 `AUTO` 下的活动走航（`outcome="succeeded"`）。Web 手动关泵锁存 `manual_override` 不被自动强行覆写；`31011` 急停执行全局 `STOPALL -> STOPALL_OK`、清除进样会话并置位 `_mission_injection_halted`，确保仍在 `AUTO + armed` 下的 1 Hz 状态回调或重复 `WaypointList` 回放不重启进样（直到退出 `AUTO`、上锁或航线内容实际变化）。
+- **连续走航模式 vs 间隔模式**：`survey_continuous_mode=True`（默认）下，`31015` 在真实模式完成单次 `AutomationPreflight` 后以 `loop_count=0`、`stop_on_finish=False` 连续执行微泵交替步序直到 `31016`/`31011`/`"Mission Complete"`，全程只开 **1 个** `sample_window` 并在 `raw.csv` 记录递增 `loop_index`（Web 端兼容 `sampling_result` 与 `survey_stopped` 两种到达顺序并以 `outcome="succeeded"` 关窗）；`microdroplet-spectrum-analyzer` 桌面端依据持久化的两段流体延迟 $\tau_1 + \tau_2$ 人工圈定高平台后按“1 个高平台 = 1 个采样点”线性插值回推 `track.csv` WGS-84 坐标。设 `survey_continuous_mode=False` 时保留旧间隔模式（每轮独立窗口与 `UUID`）。
 - 实验模式 Lab：`GET/POST /api/lab/config`、`POST /api/lab/start`、`POST /api/lab/stop`、`GET /api/lab/status`、`GET/POST /api/lab/water-area`、`POST /api/lab/mission`、`POST /api/lab/route/auto-scan`、`POST /api/lab/mission/import-qgc`。
 - 污染物 surface：`GET /api/data/mission/<id>/surface`、`GET /api/map/live/surface`，支持 `metric`、`size`、`power`、`include_lab`、`download`。
 - 日志列表、日志读取、日志下载。

@@ -309,6 +309,15 @@ QGC 启动/普通停止离线回归：ROS 下 `python -B -m unittest discover -s
 | 走航门控 | `python -m unittest tests.test_mavlink_command_compat.MavlinkCommandCompatibilityTests.test_survey_gate_uses_wgs84_distance_from_last_successful_start` | WGS-84 距离不足时只发布 `survey_gate_skipped:distance_too_short` |
 | 职责边界 | `rg -n "污染物|热力图|浓度|QGC|ArduPilot|DetFirmware" docs/current src/usv_ros/README.md` | 文档明确：ROS/Web 负责污染物地图；QGC 第一阶段不做热力图；ArduPilot/DetFirmware 不计算浓度 |
 
+## 污染物地图与连续进样/走航验证（2026-12-04）
+
+| 项 | 方法 | 通过标准 |
+|---|---|---|
+| 任务级连续进样与 `31011`/完结联锁 | `python -m unittest tests.test_mission_continuous_injection_and_survey`（真实 `PumpControlNode.send_command` + `_FakeSerial`） | `AUTO+armed` 自动建会话、`keep_running` `PUMP:STATUS:OFF` 重启并走满 `lead_time_s`、正常完成/`31016` 发 `PIDSTOP -> PID_STOP:ALL` 保留进样泵、`31011` 置位 `_mission_injection_halted` 且重复 `WaypointList` 不重启、`"Mission Complete"`（排除 `USVE1:`）同时停进样与 `AUTO` 走航 |
+| 连续走航单窗口与 10 分钟 preroll `track.csv` | `tests.test_mission_continuous_injection_and_survey` + `tests.test_sample_recording_web_api` | `loop_count=0`、`raw.csv` 单调 `received_at_ms` + `loop_index`、36000 点 10 分钟 preroll 与 `track.csv` / ZIP 无截断归档；`result_first` 与 `survey_stopped_first` 均以 `outcome="succeeded"` 关窗 |
+| 桌面端流体延迟插值与批量入库 | `cargo test --manifest-path src-tauri/Cargo.toml`、`npm run build`、`npm test`（`microdroplet-spectrum-analyzer`） | `track.csv`/`.zip` 解析、$(y-b)/a$ 标定反算、`build_underway_detail` 状态归一化与 WGS-84 线性插值全通过 |
+| 实船/台架待验（尚未执行） | Jetson + DetFirmware + ArduPilot Rover | 实测 `keep_running` 时 `PUMP:STATUS` 与全量 `lead_time_s`、`31016` 步进停机不误停进样、`31011` 急停全泵、`track.csv` preroll 与实验室标定延迟吻合度 |
+
 ## 污染物地图现场取证
 
 第一阶段以 Web 为主，不在 QGC 绘制污染物热力图。现场验收必须把数据、截图和 MAVLink 闭环日志放到同一个 `mission_id` 证据目录。
