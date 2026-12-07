@@ -20,6 +20,7 @@ REPOS = {
                            'scripts/usv_mavlink_router_bridge.py', 'scripts/web_config_server.py',
                            'scripts/lib/web_access.py', 'scripts/lib/payload_protocol.py', 'scripts/lib/fcu_sampling.py',
                            'scripts/lib/injection_pump_worker.py', 'scripts/lib/automation_preflight.py',
+                           'scripts/lib/sample_recording/models.py', 'scripts/lib/sample_recording/storage.py',
                            'launch/usv_bringup.launch']),
     'fcu': ('ardupilot-usv', ['Rover/mode_auto.cpp', 'Rover/mode_loiter.cpp', 'Rover/mode.h',
                             'Rover/Parameters.cpp', 'Rover/Parameters.h',
@@ -104,15 +105,23 @@ def check_contract(root=ROOT):
                                                     'ModeReason::FAILSAFE'])
     contains('src/usv_ros/scripts/pump_control_node.py', ['transaction_only', "action == 'automation_start'",
                                                           'PID_STOP:ALL', 'PUMP_OK:OFF',
-                                                          'mission_injection_start', 'mission_injection_stop'])
+                                                          'mission_injection_start', 'mission_injection_stop',
+                                                          'mission_injection_session_id',
+                                                          '_is_mission_injection_keep_running_valid'])
+    contains('src/usv_ros/scripts/mavlink_trigger_node.py', ['fcu_disarmed', '_survey_gate_status',
+                                                             'mission_injection_session_id'])
+    contains('src/usv_ros/scripts/lib/sample_recording/models.py', ['monotonic_ms'])
+    contains('src/usv_ros/scripts/lib/sample_recording/storage.py', ['anchor_mission_clock'])
     contains('DetFirmware/src/main.cpp', ['PUMP:STATUS', 'PUMP_STATUS:', 'PIDSTOP', 'PID_STOP:ALL',
                                           'PUMP:OFF', 'PUMP_OK:OFF'])
-    contains('src/usv_ros/scripts/lib/automation_preflight.py', ['PUMP:STATUS', 'PUMP_STATUS:'])
+    contains('src/usv_ros/scripts/lib/automation_preflight.py', ['PUMP:STATUS', 'PUMP_STATUS:', 'keep_running_check'])
     contains('ardupilot-usv/Rover/mode_auto.cpp', ['"Mission Complete"'])
     contains('src/usv_ros/scripts/usv_mavlink_router_bridge.py', ['mission complete', 'mission_complete',
                                                                    'mission_restarted'])
     contains('WQ-USV-QGroundControl/custom/res/USVPayloadCommandController.qml', ['mission_complete',
-                                                                                  'survey_completed'])
+                                                                                  'survey_completed',
+                                                                                  'cleanup_failed',
+                                                                                  'nextSurveyAttempt'])
     return errors
 
 

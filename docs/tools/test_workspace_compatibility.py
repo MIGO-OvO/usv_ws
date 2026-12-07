@@ -19,8 +19,12 @@ class ManifestTests(unittest.TestCase):
                           'MESSAGE_TYPE = 31021', '<BBQHHH', 'sampling_message_type = 31021',
                           'owner_timeout_ms', 'ModeReason::FAILSAFE', 'transaction_only', "action == 'automation_start'",
                           'PUMP:STATUS', 'PUMP_STATUS:', 'PIDSTOP', 'PID_STOP:ALL', 'PUMP:OFF', 'PUMP_OK:OFF',
-                          'mission_injection_start', 'mission_injection_stop', '"Mission Complete"',
-                          'mission complete', 'mission_complete', 'mission_restarted', 'survey_completed']
+                          'mission_injection_start', 'mission_injection_stop',
+                          'mission_injection_session_id', '_is_mission_injection_keep_running_valid',
+                          'fcu_disarmed', '_survey_gate_status', 'monotonic_ms', 'anchor_mission_clock',
+                          'keep_running_check', '"Mission Complete"',
+                          'mission complete', 'mission_complete', 'mission_restarted', 'survey_completed',
+                          'cleanup_failed', 'nextSurveyAttempt']
         with patch.object(Path, 'read_text', return_value=' '.join(tokens)):
             self.assertEqual(check_contract(), [])
         with patch.object(Path, 'read_text', return_value=' '.join(t for t in tokens if t != 'USV_ADS')):
@@ -35,6 +39,14 @@ class ManifestTests(unittest.TestCase):
             errors = check_contract()
             self.assertEqual(len(errors), 2)
             self.assertTrue(all('missing mission_complete' in error for error in errors))
+        with patch.object(Path, 'read_text', return_value=' '.join(t for t in tokens if t != 'mission_injection_session_id')):
+            errors = check_contract()
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all('missing mission_injection_session_id' in error for error in errors))
+        with patch.object(Path, 'read_text', return_value=' '.join(t for t in tokens if t != 'cleanup_failed')):
+            errors = check_contract()
+            self.assertEqual(len(errors), 1)
+            self.assertTrue(all('missing cleanup_failed' in error for error in errors))
 
     def test_contract_hashes_are_independent_of_checkout_line_endings(self):
         with tempfile.TemporaryDirectory() as temporary:
