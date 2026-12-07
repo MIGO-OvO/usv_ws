@@ -1,6 +1,6 @@
 # 构建、更新、运行 Runbook
 
-Updated: 2026-11-23
+Updated: 2026-12-07
 
 ## 根仓库
 
@@ -84,7 +84,13 @@ usvdeploy
 备份带时间标记并保留，更新后不自动恢复，命令会打印固定备份提交号和 `stash apply --index` 恢复命令。
 已有 stash 不删除，干净工作区不创建新备份；备份/拉取失败则停止后续部署。
 同步目标为当前分支配置的远端上游，本地已提交的分叉仍由 `--ff-only` 拒绝，不自动丢弃提交。
-系统运行时 `usvupdate/usvbuild` 应拒绝执行。详细备份查看与恢复步骤见 `src/usv_ros/README.md`。
+系统运行时 `usvupdate/usvbuild` 应拒绝执行。详细备份查看与恢复步骤见 `src/usv_ros/README.md` 与 `src/usv_ros/docs/current/operations.md`。
+
+#### 开机热点保留与无线热部署（`usv_ros#100`）
+
+- **开机自启与失败保留热点（`usv-boot.service`）**：使用 `src/usv_ros/scripts/install_boot_service.sh` 安装开机自启时，默认将 `USV_KEEP_HOTSPOT_ON_BOOT_ERROR=true` 写入 systemd unit（并配置 `StartLimitIntervalSec=300`、`StartLimitBurst=3` 限制崩溃重启风暴）。若在启动热点（`USV_ENABLE_HOTSPOT=true`）后启动 ROS 或自检失败，`usv_boot_start.sh` 仅清理残余 ROS 进程并保留船载热点，确保现场可通过无线 SSH 接入排查；若目标热点连接已在对应网卡以一致的 SSID 与 IP 就绪，脚本直接复用连接以避免断链。
+- **Windows 无线热点一键更新**：在已连接船载热点的 Windows 端进入 `src\usv_ros`，执行 `scripts\deploy_hotspot_update.bat`（或 `scripts\push_hotspot_update.ps1` / `create_hotspot_update.bat --deploy`，支持 `--no-build`、`--allow-dirty-local`、`--no-auto-stash`）。脚本打包并校验 `git bundle` 至被忽略的 `.usv_updates/`，经 `scp` 传至 Jetson 并在分离会话（`tmux` 会话 `usv_deploy`，缺少 `tmux` 时回退 `setsid`/`nohup`）运行 `scripts/import_hotspot_update.sh`（或 `usvimport`）；远端并发请求会被锁保护直接拒绝，不强杀进行中的构建，部署日志位于 `~/usv_ws/.usv_run/logs/hotspot_deploy_*.log`。
+- **旧机首次自举说明**：早期 Jetson 尚未部署含 `core.fileMode=false` 与 `--auto-stash` 的新版 `import_hotspot_update.sh`；若旧机曾手工执行 `chmod +x` 造成工作区权限位脏树，首跳升级前需先在 Jetson 执行一次 `git -C ~/usv_ws/src/usv_ros checkout -- .` 或手工拉齐 `usv_ros` 主干，随后即可全自动无线更新。
 
 离线逻辑验证（无需硬件，在 `src/usv_ros` 目录）：
 

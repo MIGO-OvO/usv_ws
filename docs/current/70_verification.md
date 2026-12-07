@@ -1,6 +1,6 @@
 # 验证矩阵
 
-Updated: 2026-11-23
+Updated: 2026-12-07
 
 ## QGC 构建与 CI 验收
 
@@ -313,10 +313,12 @@ QGC 启动/普通停止离线回归：ROS 下 `python -B -m unittest discover -s
 
 | 项 | 方法 | 通过标准 |
 |---|---|---|
-| 任务级连续进样与 `31011`/完结联锁 | `python -m unittest tests.test_mission_continuous_injection_and_survey`（真实 `PumpControlNode.send_command` + `_FakeSerial`） | `AUTO+armed` 自动建会话、`keep_running` `PUMP:STATUS:OFF` 重启并走满 `lead_time_s`、正常完成/`31016` 发 `PIDSTOP -> PID_STOP:ALL` 保留进样泵、`31011` 置位 `_mission_injection_halted` 且重复 `WaypointList` 不重启、`"Mission Complete"`（排除 `USVE1:`）同时停进样与 `AUTO` 走航 |
-| 连续走航单窗口与 10 分钟 preroll `track.csv` | `tests.test_mission_continuous_injection_and_survey` + `tests.test_sample_recording_web_api` | `loop_count=0`、`raw.csv` 单调 `received_at_ms` + `loop_index`、36000 点 10 分钟 preroll 与 `track.csv` / ZIP 无截断归档；`result_first` 与 `survey_stopped_first` 均以 `outcome="succeeded"` 关窗 |
-| 桌面端流体延迟插值与批量入库 | `cargo test --manifest-path src-tauri/Cargo.toml`、`npm run build`、`npm test`（`microdroplet-spectrum-analyzer`） | `track.csv`/`.zip` 解析、$(y-b)/a$ 标定反算、`build_underway_detail` 状态归一化与 WGS-84 线性插值全通过 |
-| 实船/台架待验（尚未执行） | Jetson + DetFirmware + ArduPilot Rover | 实测 `keep_running` 时 `PUMP:STATUS` 与全量 `lead_time_s`、`31016` 步进停机不误停进样、`31011` 急停全泵、`track.csv` preroll 与实验室标定延迟吻合度 |
+| 任务级连续进样与 `31011`/完结联锁 | 在 `src/usv_ros` 目录执行 `python -B -m unittest tests.test_mission_continuous_injection_and_survey`（真实 `PumpControlNode.send_command` + `_FakeSerial`） | `AUTO+armed` 自动建会话、`keep_running` 对 `PUMP_STATUS:OFF,SPD=<n>` 或缺失 `SPD=` 重启并补足 `lead_time_s`、正常完成/`31016` 发 `PIDSTOP -> PID_STOP:ALL` 保留进样泵、`31011` 锁存急停标志且忽略 Home `seq=0` 的重复 `WaypointList` 不重启、`"Mission Complete"`（排除 `USVE1:`）与 `MISSION_CURRENT`（`mission_state=5/3`）联锁停/启、延迟 `mission_injection_stop` 合并升级全停及校准隔离全通过 |
+| 连续走航单窗口与 10 分钟 preroll `track.csv` | 在 `src/usv_ros` 目录执行 `tests.test_mission_continuous_injection_and_survey` + `tests.test_sample_recording_web_api` | `loop_count=0`、`raw.csv` 单调整数 `received_at_ms` + 1 起始 `loop_index`（跨 NTP 时钟回跳对齐）、`gnss_track.jsonl` + `track.csv` / `.zip` 无截断归档（36000 点容量假定 60 Hz × 600 s 预缓存）、`_gps_cb(status=-1)` 写 `gps_lost` 与 `lab_real` 隔离；`survey_stopped` 先到时按 `attempt_id` 暂存并仍以匹配 `/usv/sampling_result` 真实 `outcome` 关窗（Preflight 中止记 `cancelled`） |
+| 桌面端流体延迟插值与批量入库 | 在 `microdroplet-spectrum-analyzer` 目录执行 `cargo test --manifest-path src-tauri/Cargo.toml`、`npm run build`、`npm test` | `.zip` / `track.csv` 解析、工作曲线反算 $(y-b)/a$（`a` 为斜率，`b` 为截距）、保留真实 `outcome` 归一化与跨 ±180° 经线 WGS-84 线性插值及导出测试全通过 |
+| 开机热点保留与无线热点热部署（`usv_ros#100`） | 在 `src/usv_ros` 目录（Linux/WSL/Windows）执行 `tests/test_boot_service_scripts.py`、`test_usv_cli_scripts.py`、`test_usv_cli_update.py` | 验证 `install_boot_service.sh` 写入 `USV_KEEP_HOTSPOT_ON_BOOT_ERROR=true`、失败保留热点、Windows/Jetson 无线 `git bundle` 打包/校验/锁防重入/健康校验；实船 Jetson 无线升级与旧机首次自举仍待现场实机核对 |
+| QGC `31015` 完航收敛与根仓契约 | `WQ-USV-QGroundControl` 执行 `test_usv_qgc_contract.py`；总仓库执行 `python -B -m unittest discover -s docs/tools` 与 `python docs/tools/check_workspace_compatibility.py` | 验证 `31015` 仅在 `reason` 为 `mission_complete` / `survey_completed`（或 `31016` / 失败）时收敛；跨仓 `PUMP:STATUS`/`PID_STOP:ALL`/`"Mission Complete"`/`mission_restarted` 契约全匹配 |
+| 实船/台架待验（尚未执行） | Jetson + DetFirmware + ArduPilot Rover + 实船热点 | 实测 `keep_running` 时 `PUMP:STATUS` 与全量 `lead_time_s`、`31016` 步进停机不误停进样、`31011` 急停全泵、`track.csv` preroll 与实验室标定延迟吻合度、开机失败保热点与无线升级全链路 |
 
 ## 污染物地图现场取证
 

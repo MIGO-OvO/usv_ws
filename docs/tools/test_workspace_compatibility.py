@@ -17,13 +17,24 @@ class ManifestTests(unittest.TestCase):
                           'CAP=WATCHDOG1', 'WATCHDOG:ARM', 'WATCHDOG:KEEPALIVE', 'STOPALL',
                           'SPECTRO_STATUS_TEST', '0x10', 'fcu_sampling.MESSAGE_TYPE', '_measurement_timeout',
                           'MESSAGE_TYPE = 31021', '<BBQHHH', 'sampling_message_type = 31021',
-                          'owner_timeout_ms', 'ModeReason::FAILSAFE', 'transaction_only', "action == 'automation_start'"]
+                          'owner_timeout_ms', 'ModeReason::FAILSAFE', 'transaction_only', "action == 'automation_start'",
+                          'PUMP:STATUS', 'PUMP_STATUS:', 'PIDSTOP', 'PID_STOP:ALL', 'PUMP:OFF', 'PUMP_OK:OFF',
+                          'mission_injection_start', 'mission_injection_stop', '"Mission Complete"',
+                          'mission complete', 'mission_complete', 'mission_restarted', 'survey_completed']
         with patch.object(Path, 'read_text', return_value=' '.join(tokens)):
             self.assertEqual(check_contract(), [])
         with patch.object(Path, 'read_text', return_value=' '.join(t for t in tokens if t != 'USV_ADS')):
             errors = check_contract()
             self.assertEqual(len(errors), 3)
             self.assertTrue(all('missing USV_ADS' in error for error in errors))
+        with patch.object(Path, 'read_text', return_value=' '.join(t for t in tokens if t != 'PUMP:STATUS')):
+            errors = check_contract()
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all('missing PUMP:STATUS' in error for error in errors))
+        with patch.object(Path, 'read_text', return_value=' '.join(t for t in tokens if t != 'mission_complete')):
+            errors = check_contract()
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all('missing mission_complete' in error for error in errors))
 
     def test_contract_hashes_are_independent_of_checkout_line_endings(self):
         with tempfile.TemporaryDirectory() as temporary:

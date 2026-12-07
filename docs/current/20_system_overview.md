@@ -1,8 +1,8 @@
 # 系统概览
 
-Updated: 2026-11-23
+Updated: 2026-12-07
 
-## 五端结构
+## 五端结构与桌面谱图分析伴随端
 
 | 端 | 路径 | 运行平台 | 职责 |
 |---|---|---|---|
@@ -11,6 +11,7 @@ Updated: 2026-11-23
 | 飞控固件 | `ardupilot-usv/` | Pixhawk 6C | ArduRover、任务执行、载荷字段缓存与转发 |
 | 检测装置固件 | `DetFirmware/` | ESP32 | X/Y/Z/A 步进泵、PWM 进样泵、角度、ADS 分光采集 |
 | Windows 上位机 | `MotorControlApp_Pyside6/` | Windows / PySide6 | 检测装置手动调试、PID 调参、数据导出 |
+| 桌面谱图分析软件（外挂伴随仓） | `microdroplet-spectrum-analyzer`（独立仓库） | Windows / Tauri (Rust + React) | 消费任务 `.zip` / `raw.csv` + `track.csv`，按流体延迟 $\tau_1+\tau_2$ 圈选液滴高平台、工作曲线 $(y-b)/a$ 反算浓度与批量地理关联入库/导出 |
 
 ## 主数据链路
 
@@ -81,4 +82,4 @@ ESP32 detector firmware
 | 地图、实验航线、液滴和科研图件 | `src/usv_ros/scripts/lib/lab_sim/`、`src/usv_ros/frontend/src/pages/Map.tsx`、`src/usv_ros/frontend/src/pages/Lab.tsx` |
 | 检测装置串口、看门狗和分光帧 | `DetFirmware/src/main.cpp`、`DetFirmware/src/control_watchdog.h`、`DetFirmware/src/protocol_packets.h`。Windows 对端在 `MotorControlApp_Pyside6/src/core/serial_manager.py` 和 `MotorControlApp_Pyside6/src/hardware/serial_reader.py` |
 
-污染物浓度、原始分光采样窗口、人工浓度录入、GeoJSON/CSV 和 IDW 热力图由 ROS/Web 维护。原始分光采样窗口由 `sample_recording` 管理。各端的测试入口见[验证矩阵](70_verification.md)。
+污染物浓度在线计算、原始分光采样窗口、`raw.csv`/`track.csv` 与 `.zip` 归档、人工浓度录入、GeoJSON/CSV 和实时 IDW 热力图由 ROS/Web（`sample_recording`）维护；连续走航模式（默认 `survey_continuous_mode=True`）下的高平台识别、两段流体延迟（$\tau_1 + \tau_2$）WGS-84 线性插值回推与桌面 SQLite 科研建库由外挂桌面伴随仓 `microdroplet-spectrum-analyzer` 承担。各端的测试入口见[验证矩阵](70_verification.md)。

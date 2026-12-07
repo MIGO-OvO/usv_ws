@@ -19,7 +19,8 @@ REPOS = {
     'ros': ('src/usv_ros', ['scripts/pump_control_node.py', 'scripts/mavlink_trigger_node.py',
                            'scripts/usv_mavlink_router_bridge.py', 'scripts/web_config_server.py',
                            'scripts/lib/web_access.py', 'scripts/lib/payload_protocol.py', 'scripts/lib/fcu_sampling.py',
-                           'scripts/lib/injection_pump_worker.py', 'launch/usv_bringup.launch']),
+                           'scripts/lib/injection_pump_worker.py', 'scripts/lib/automation_preflight.py',
+                           'launch/usv_bringup.launch']),
     'fcu': ('ardupilot-usv', ['Rover/mode_auto.cpp', 'Rover/mode_loiter.cpp', 'Rover/mode.h',
                             'Rover/Parameters.cpp', 'Rover/Parameters.h',
                             'Rover/usv_sampling.cpp', 'Rover/GCS_MAVLink_Rover.cpp',
@@ -101,7 +102,17 @@ def check_contract(root=ROOT):
     contains('src/usv_ros/scripts/lib/fcu_sampling.py', ['MESSAGE_TYPE = 31021', '<BBQHHH'])
     contains('ardupilot-usv/Rover/usv_sampling.cpp', ['sampling_message_type = 31021', 'owner_timeout_ms',
                                                     'ModeReason::FAILSAFE'])
-    contains('src/usv_ros/scripts/pump_control_node.py', ['transaction_only', "action == 'automation_start'"])
+    contains('src/usv_ros/scripts/pump_control_node.py', ['transaction_only', "action == 'automation_start'",
+                                                          'PID_STOP:ALL', 'PUMP_OK:OFF',
+                                                          'mission_injection_start', 'mission_injection_stop'])
+    contains('DetFirmware/src/main.cpp', ['PUMP:STATUS', 'PUMP_STATUS:', 'PIDSTOP', 'PID_STOP:ALL',
+                                          'PUMP:OFF', 'PUMP_OK:OFF'])
+    contains('src/usv_ros/scripts/lib/automation_preflight.py', ['PUMP:STATUS', 'PUMP_STATUS:'])
+    contains('ardupilot-usv/Rover/mode_auto.cpp', ['"Mission Complete"'])
+    contains('src/usv_ros/scripts/usv_mavlink_router_bridge.py', ['mission complete', 'mission_complete',
+                                                                   'mission_restarted'])
+    contains('WQ-USV-QGroundControl/custom/res/USVPayloadCommandController.qml', ['mission_complete',
+                                                                                  'survey_completed'])
     return errors
 
 
