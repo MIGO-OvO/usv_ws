@@ -1,6 +1,6 @@
 # 验证矩阵
 
-Updated: 2026-11-23
+Updated: 2026-12-07
 
 ## QGC 构建与 CI 验收
 
@@ -308,6 +308,17 @@ QGC 启动/普通停止离线回归：ROS 下 `python -B -m unittest discover -s
 | Web 热力图 API | `python -m unittest tests.test_hardware_runtime_sync.HardwareRuntimeSyncTests.test_web_idw_surface_uses_valid_metric_points` | GeoJSON 与 surface 含 `meta`，IDW 只使用有效 GPS/分光/量程点 |
 | 走航门控 | `python -m unittest tests.test_mavlink_command_compat.MavlinkCommandCompatibilityTests.test_survey_gate_uses_wgs84_distance_from_last_successful_start` | WGS-84 距离不足时只发布 `survey_gate_skipped:distance_too_short` |
 | 职责边界 | `rg -n "污染物|热力图|浓度|QGC|ArduPilot|DetFirmware" docs/current src/usv_ros/README.md` | 文档明确：ROS/Web 负责污染物地图；QGC 第一阶段不做热力图；ArduPilot/DetFirmware 不计算浓度 |
+
+## 污染物地图与连续进样/走航验证（2026-12-04）
+
+| 项 | 方法 | 通过标准 |
+|---|---|---|
+| 任务级连续进样与 `31011`/完结联锁 | 在 `src/usv_ros` 目录执行 `pytest tests/test_mission_continuous_injection_and_survey.py tests/test_calibration_lifecycle.py tests/test_automation_preflight.py tests/test_sample_recording_storage.py -q`（真实 `PumpControlNode.send_command` + `_FakeSerial`） | 71 passed、19 subtests passed：`AUTO+armed` 自动建会话（默认转速 `60`）、`keep_running_check` 与 `PUMP:STATUS` 对 `PUMP_STATUS:OFF,SPD=<n>` 或缺失 `SPD=` 重启并补足 `lead_time_s`、正常完成/`31016` 发 `PIDSTOP -> PID_STOP:ALL` 保留进样泵（串口故障或 `_cleanup_failed` 时降级全停）、`31011`/急停锁存标志且 `_waypoints_cb` 忽略 Home `seq=0` 保留急停闭锁、`operator_stop` 携带 `mission_injection_session_id` 联动停机、`fcu_disarmed` 上锁取消、`"Mission Complete"`（排除 `USVE1:`）与 `MISSION_CURRENT`（仅 state `5`/`2` -> `3` 或 `>=2.0s` 稳定后触发 `mission_restarted`，`DO_JUMP` 序号回绕不误重置）、延迟 `_pending_injection_stop` 复核升级全停及非采样退出 `terminal` 收敛全通过 |
+| 连续走航单窗口与 10 分钟 preroll `track.csv` | 在 `src/usv_ros` 目录执行 `tests/test_mission_continuous_injection_and_survey.py`、`tests/test_sample_recording_storage.py` 及 `cd frontend && npm ci && npm run build` | `loop_count=0`、`Settings.tsx` `survey_continuous_mode` 开关构筑成功（exit 0）、`anchor_mission_clock` 在 preroll 写入前锚定单调整数 `received_at_ms` + 1 起始 `loop_index`（关窗后拒绝追加写帧并驱逐无 `monotonic_ms` 的旧缓存点）、`gnss_track.jsonl` + `track.csv` / `.zip` 归档（36000 点容量假定 60 Hz × 600 s 预缓存）、`_gps_cb(status=-1)` 写 `gps_lost` 与 `lab_sim` 诊断隔离；`survey_stopped` 先到时按 `attempt_id` 暂存并仍以匹配 `/usv/sampling_result` 真实 `outcome` 关窗（Preflight 中止记 `cancelled`） |
+| 桌面端流体延迟插值与批量入库 | 在 `microdroplet-spectrum-analyzer` 目录执行 `cargo test --manifest-path src-tauri/Cargo.toml`、`npm test -- --run`、`npm run build` | Rust `76 passed; 0 failed; 3 ignored`（lib tests）、Vitest `10 files / 96 passed`、`vite build` exit 0：覆盖 `128 MiB` `track.csv` 上限、`raw.csv` 表头错选拦截、`{base}_track.csv` / ZIP `*_track.csv` 匹配、工作曲线 $(y-b)/a$ 反算、仅采信 `outcome` 为 `unknown`/`succeeded`/`stopped` 且非 `simulated`、`Immediate` SQLite 事务入库、跨 ±180° 经线 WGS-84 线性插值、「恢复默认参数」重置与 `Alt+ArrowLeft/Right` 无抢焦点切点及导出测试 |
+| 开机热点保留与无线热点热部署（`usv_ros#100`） | 在 `src/usv_ros` 执行 `pytest tests/test_boot_service_scripts.py tests/test_usv_cli_scripts.py tests/test_usv_cli_update.py -q` 与 `bash -n` 语法检查 | Windows 下 `29 passed, 28 skipped`（28 项 skipped 依赖 Linux/WSL bash/git）及 5 个 shell 脚本 `bash -n` 通过：覆盖单 unit `StartLimitIntervalSec=900`、`TimeoutStartSec=270`、`USV_STOP_HOTSPOT=false` 默认保热点、`is_hotspot_already_ready` 全字段校验、`flock` + `9>&-`、`-NoBuild`/`-NoAutoStash` 约束、`.tmp` 原子传包与 `status_rc == 0` + `ros_nodes: ALL_OK` 核验 |
+| QGC `31015` 完航收敛与根仓契约 | `WQ-USV-QGroundControl` 执行 `python -m pytest custom/tests/test_usv_qgc_contract.py -q`；总仓库执行 `python -B -m unittest discover -s docs/tools` 与 `python docs/tools/check_workspace_compatibility.py` | `40 passed, 28 subtests passed`：覆盖 `31015` 在 `mission_complete`/`survey_completed`（或 `31016` / 失败）收敛、`cleanup_failed` 阻止收敛与阻止自动重开 `nextSurveyAttempt`；总仓库单元与跨仓源码契约零报错 |
+| 实船/台架待验（尚未执行） | Linux/WSL + Jetson + Qt/QGC + DetFirmware + ArduPilot Rover | 28 项 Linux/WSL POSIX bash 用例、QGC Qt/C++ 全量编译、Jetson `systemd`/`NetworkManager`/`catkin_make`、`keep_running` 时 `PUMP:STATUS` 与全量 `lead_time_s`、`31016` 步进停机不误停进样、`31011` 急停全泵、`track.csv` preroll 与实船无线升级全链路 |
 
 ## 污染物地图现场取证
 

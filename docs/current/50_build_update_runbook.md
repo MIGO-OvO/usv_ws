@@ -1,6 +1,6 @@
 # 构建、更新、运行 Runbook
 
-Updated: 2026-11-23
+Updated: 2026-12-07
 
 ## 根仓库
 
@@ -84,7 +84,13 @@ usvdeploy
 备份带时间标记并保留，更新后不自动恢复，命令会打印固定备份提交号和 `stash apply --index` 恢复命令。
 已有 stash 不删除，干净工作区不创建新备份；备份/拉取失败则停止后续部署。
 同步目标为当前分支配置的远端上游，本地已提交的分叉仍由 `--ff-only` 拒绝，不自动丢弃提交。
-系统运行时 `usvupdate/usvbuild` 应拒绝执行。详细备份查看与恢复步骤见 `src/usv_ros/README.md`。
+系统运行时 `usvupdate/usvbuild` 应拒绝执行。详细备份查看与恢复步骤见 `src/usv_ros/README.md` 与 `src/usv_ros/docs/current/operations.md`。
+
+#### 开机热点保留与无线热部署（`usv_ros#100`）
+
+- **开机自启与失败保留热点（`usv-boot.service`）**：使用 `src/usv_ros/scripts/install_boot_service.sh` 安装单 unit 开机自启时，默认将 `USV_KEEP_HOTSPOT_ON_BOOT_ERROR=true` 与 `USV_STOP_HOTSPOT=false` 写入 systemd unit（配置 `StartLimitIntervalSec=900`、`StartLimitBurst=3` 与 `TimeoutStartSec=270`；当宿主机 `systemd < 244` 时自动降级写入 `Restart=no` 防止重启循环）。`usv_boot_start.sh` 按先启动船载热点再启动 `mavlink-routerd` 的顺序执行，并在启动 ROS 或自检失败时仅清理残余 ROS 进程而保留热点；`usv_boot_stop.sh` 默认保留热点，仅当显式传入 `USV_STOP_HOTSPOT=true` 时才关闭热点。`is_hotspot_already_ready` 校验目标连接 UUID、mode、band、channel、PSK 与接口 `inet <HOTSPOT_IP>/` 完全一致后方可直接复用连接，避免错误复接或断链。
+- **Windows 无线热点一键更新**：在已连接船载热点的 Windows 端进入 `src\usv_ros`，执行 `scripts\deploy_hotspot_update.bat`（或 `scripts\push_hotspot_update.ps1` / `create_hotspot_update.bat --deploy`，其中 `-NoBuild` 与 `-NoAutoStash` 仅允许搭配 `-Deploy` 使用，另支持 `--allow-dirty-local`）。脚本打包并校验 `git bundle` 至被忽略的 `.usv_updates/`，经 `scp` 以 `.tmp` 临时文件上传并在远端原子改名后在分离会话（`tmux` 会话 `usv_deploy`，缺少 `tmux` 时回退 `setsid`/`nohup` + `EXIT` 清理 trap）运行 `scripts/import_hotspot_update.sh`（或 `usvimport`）；旧机预检与远端并发保护 `flock` 贯穿“校验 -> fetch/合并 -> 启服”（并在启动子服务时关闭锁文件描述符 `9>&-`），记录 40 位 `BEFORE_HEAD_FULL`，拒收含 rebase/merge 冲突标记的工作区并拦截并发请求，最后以 `status_usv_all.sh` 同时满足 `status_rc == 0` 且 `ros_nodes: ALL_OK` 判定升级成功，部署日志位于 `~/usv_ws/.usv_run/logs/hotspot_deploy_*.log`。
+- **旧机首次自举说明**：早期 Jetson 尚未部署含 `core.fileMode=false` 与 `--auto-stash` 的新版 `import_hotspot_update.sh`；若旧机曾手工执行 `chmod +x` 造成工作区权限位脏树，首跳升级前需先在 Jetson 执行一次 `git -C ~/usv_ws/src/usv_ros checkout -- .` 或手工拉齐 `usv_ros` 主干，随后即可全自动无线更新。
 
 离线逻辑验证（无需硬件，在 `src/usv_ros` 目录）：
 
