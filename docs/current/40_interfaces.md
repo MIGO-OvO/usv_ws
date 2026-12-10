@@ -1,6 +1,6 @@
 # 接口速查
 
-Updated: 2026-12-07
+Updated: 2026-12-10
 
 ## ROS Launch
 
@@ -48,7 +48,7 @@ Updated: 2026-12-07
 | `/usv/bridge_diagnostics` | `String` | bridge -> Web | router bridge 诊断 |
 | `/usv/radio_status` | `String` | bridge -> Web | RADIO_STATUS 电台链路 |
 | `/usv/pump_reconnect` | `Trigger` | Web -> pump | 保存硬件配置后重连 |
-| `/usv/control_command` | `usv_ros/ControlCommand` | trigger/Web -> pump | 同步控制动作：`automation_start`、`automation_cleanup`、`mission_injection_start`、`mission_injection_stop`、`manual_stop_all`、`injection_off` 等 |
+| `/usv/control_command` | `usv_ros/ControlCommand` | trigger/Web -> pump | 同步控制动作：`automation_start`、`automation_drain`、`automation_cleanup`、`mission_injection_start`、`mission_injection_stop`、`manual_stop_all`、`injection_off` 等 |
 
 ## 修改 MAVLink 时查源码
 
@@ -108,7 +108,7 @@ Updated: 2026-12-07
 | 31013 | `request/accepted` | 状态回到 1/2 是异步证据 | `USV_STAT`=1/2 | 5s | 不自动 | 失败用 31011 |
 | 31014 | `request/accepted` | 对应 `terminal` | `USV_STAT`=4 | 5s | 不自动 | 31011 → 重新校准 |
 | 31015 | `request/accepted` | 每个 attempt 一个 `terminal`；单样本成功不结束调度，`terminal.reason` 为 `mission_complete` 或 `survey_completed`（含 `31016`）时结束走航并收敛；若 `cleanup_failed=true` 则阻止收敛且不再自动放行 `nextSurveyAttempt` | `USV_STAT`=14 | 5s | 不自动 | 31016 或 31011 |
-| 31016 | `request/accepted`＝走航停止结果 | 关闭走航调度并停走航步进电机（`AUTO` 任务连续进样下保留 `auto_mission` 进样泵；独立走航停进样）；无走航时幂等成功 | `USV_STAT`→0/9/12/13（活动走航） | 15s | 可重发 | 不证明无关泵输出已停止，不能解除通信锁 |
+| 31016 | `request/accepted`＝走航停止受理结果 | 若已在连续走航循环中，异步切 `LOITER`（失败回退 `HOLD`）并触发两阶段优雅收尾（完成当前循环 + 油相推送）；Preflight 阶段立即清理；收尾期重复 `31016` 幂等成功 | `USV_STAT`=14（收尾中）→0/9/12/13 | 15s | 可重发 | 急停立即中断请用 `31011`；不证明无关泵输出已停止 |
 | 31017 | `request/accepted`＝基线命令成功 | `USV_BSET` 新序号（异步证据） | `USV_BSET`=1 | 5s | 不自动 | 等待有效帧后重设 |
 | 31018 | `request/accepted`＝启动命令成功（配置回显 + `ADS_OK:START`） | 首帧、基线另按真实测量判断 | `USV_ADS` 2→3 | 40s | 不自动 | 无帧时按测量状态处理，不锁船 |
 | 31019 | `request/accepted`＝本次 `ADS_OK:STOP` | accepted 即分光停止结果 | `USV_ADS`=1 | 15s | 可重发 | ADS-only 不证明泵已停止 |
@@ -206,7 +206,7 @@ ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服�
 | 命令 | 停止范围 |
 |---:|---|
 | 31011 | 按现有契约停止采样及相关输出（本次 `STOPALL_OK` 确认） |
-| 31016 | 停止走航调度及走航步进清理；`AUTO` 连续进样会话下保留 `auto_mission` 进样泵（独立走航则停全泵） |
+| 31016 | 停止走航调度：Preflight 阶段立即清理；正式循环中触发完成当前循环 + 原地油相尾段推送（进入油相推送前关闭 `PUMP:OFF`，急停仍用 `31011`） |
 | 31019 | 仅停止分光；若触发采样清理，清理结果单独按真实结果表达 |
 
 `owner_lost`、`watchdog_tripped`、串口断开等实际故障不被“清除状态”伪装成健康：本次 STOP 是否成功与该故障分别表达，恢复条件各自保留。
@@ -323,8 +323,8 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 > **术语说明**：`Plan A` 指由飞控 `AUTO + armed` 自动驱动进样泵跨航点持续供液并配合单窗口高频连续走航采集的方案；`auto_mission` 为该任务级进样会话的标识来源。涉及命令 `31011`（急停全部输出）、`31015`（启动走航）、`31016`（停止走航）、`31021`（飞控 `V2_EXTENSION` 航点采样握手）及 `USVE1:`（ROS 回传地面站的分片状态事件）定义见上文命令与主题表。
 
 - **全自动任务跟随 + 手动兜底**：进入 `AUTO` 且解锁（armed）且未处于急停或完航闭锁时，`mavlink_trigger_node` 自动建立 `auto_mission` 级连续进样会话（`injection_session_id` / `mission_injection_session_id`，未指定转速时默认回退 `60`），在 `AUTO` 航线推进与航点/连续走航切换期间保持进样泵连续供液；会话通过 1 Hz `/usv/sampling_owner` 续租，超过 5 秒断租执行作用域隔离的 `PIDQUERY -> PUMP:OFF -> PUMP_OK:OFF` 停泵（不中断无关校准）并锁存 `owner_lost`。单点预准备 `AutomationPreflight`（`keep_running=True`）先执行 `keep_running_check` 再发送只读 `PUMP:STATUS`（必须返回含 `SPD=<speed>` 的 `PUMP_STATUS:ON,SPD=<speed>` 且转速匹配），满足时跳过 `PUMP:OFF` 并按已运行时长折算剩余 `lead_time_s`（默认 `0` 秒）；若查询失败、缺失 `SPD=`、实际 `OFF` 或转速不匹配，则下发 `PUMP:SET:<speed>` 重启进样泵并继续步进预准备，并在放行采样前补足完整 `lead_time_s`。启动期若遇 `31011`、disarm（`fcu_disarmed`）、MAVROS 话题超过 `3s` 失活或离场，`mavlink_trigger_node` 会递增会话 epoch 并携带 `target_session_id` 自动补发补偿 `mission_injection_stop`。
-- **分域停止边界**：正常航点采样完成或 `AUTO` 航线内 `31016`（停走航）在正式进入采样后结束走航时下发 `preserve_injection=True`，`pump_control_node` 确认 `PIDSTOP -> PID_STOP:ALL`、`XDFV0J0YDFV0J0ZDFV0J0ADFV0J0 -> CMD_OK` 与只读 `PUMP:STATUS`（异常时清零进样运行时长；若发生串口/安全故障或 `_cleanup_failed` 则降级执行全停），仅停 4 轴步进电机并保留 `auto_mission` 进样泵；若 `31015` 尚在 Preflight 阶段即被 `31016` 或完航中止，则输出 `outcome="cancelled"`，且在尚未正式采样（`was_sampling=false`）因 `mission_complete` / `auto_inactive` 退出时仍会发送终态事件以解除 QGC `31015` 等待。收到飞控 `STATUSTEXT` `"Mission Complete"`（精确匹配且排除 `USVE1:` 前缀）、`MISSION_CURRENT`（`mission_state == 5`）、退出 `AUTO` 或上锁（disarm）时，触发节点串行停止仍在 `AUTO` 下启动的活动走航（`outcome="succeeded"`，促使 QGC `31015` 收敛）并调用 `mission_injection_stop` 停进样泵；若自动化正在运行，泵控将延迟停泵标记（`_pending_injection_stop`，在收尾出口二次复核）合并至本轮清理并升级为 `STOPALL` + `PUMP:OFF -> PUMP_OK:OFF`。Web 手动关泵锁存手动覆盖状态直至会话结束；`31011` 急停执行全局 `STOPALL -> STOPALL_OK` 并锁存停机标志，阻止 `AUTO + armed` 下 1 Hz 状态或重复 `WaypointList` 回放重启进样（`_waypoints_cb` 仅在忽略 `seq=0` Home 点后的 `waypoints[1:]` 实质变更时清除常规阻塞但保留已锁存的急停/停机闭锁，需 `MISSION_CURRENT` 重启信号或退出 `AUTO`/上锁方可恢复）。
-- **连续走航模式 vs 旧间隔模式**：开关位置在 Web 配置节 `mapping_profile.survey_continuous_mode`（`frontend/src/pages/Settings.tsx` 提供开关）、`usv_bringup.launch` 参数 `survey_continuous_mode`（默认 `true`）。连续模式下，`31015` 跳过旧最小距离/航速门控并在真实模式执行单次 `AutomationPreflight` 后以 `loop_count=0`、`stop_on_finish=False` 连续执行微泵交替步序直到 `31016` / `31011` / `"Mission Complete"`，全程只开 **1 个** `sample_window` 并随每帧记录 1 起始 `loop_index`；旧间隔模式门控（`survey_interval_s`、`survey_min_distance_m`、`survey_min_speed_mps`、`survey_max_speed_mps`）**仅在 `survey_continuous_mode=false` 时生效**，按每轮单独开窗与生成 UUID。
+- **分域停止边界**：正常航点采样完成时下发 `preserve_injection=True`，`pump_control_node` 确认 `PIDSTOP -> PID_STOP:ALL`、`XDFV0J0YDFV0J0ZDFV0J0ADFV0J0 -> CMD_OK` 与只读 `PUMP:STATUS`（异常时清零进样运行时长；若发生串口/安全故障或 `_cleanup_failed` 则降级执行全停），仅停 4 轴步进电机并保留 `auto_mission` 进样泵。连续走航模式进入正式采样循环后，收到正常停止信号（`31016` 或 `mission_complete`）触发 `automation_drain` 两阶段优雅收尾：若为 `31016` 且在 `AUTO`，异步请求切 `LOITER`（失败回退 `HOLD`）原地停船（收尾期间切换 `LOITER`/`HOLD` 不触发 `auto_inactive` 误杀，且支持先在 `HOLD` 原地启动 `31015` 完成 Preflight 后再切 `AUTO` 起航，地面站 `USV_STAT=8` 时阻断切 `AUTO`、`USV_STAT=14` 时放行）；阶段 1（`draining_loop`）保持 `auto_mission` 进样泵运行直至当前完整采样循环结束；阶段 2（`flushing_oil`）停止非油相轴并关闭外部 PWM 进样泵（`PUMP:OFF`），仅以 `{oil_axis}EFV{rpm}JG` 连续运行油相泵持续 `survey_reaction_lag_s + survey_tail_flush_margin_s` 秒（`survey_tail_flush_rpm` 为 `0` 时沿用 `preflight.separation_rpm`）推送尾部液滴至检测窗，结束后再确认全停并关闭 `sample_window` 收口（`outcome="succeeded"`，`reason="survey_completed"` / `"mission_complete"`）。若 `31015` 尚在 Preflight 阶段即被 `31016` 或完航中止，则立即清理并输出 `outcome="cancelled"`（且 `was_sampling=false` 因 `mission_complete`/`auto_inactive` 退出时仍发终态解除 QGC 等待）；收尾期重复 `31016` 幂等返回；退出 `AUTO`（非收尾态）、上锁（`fcu_disarmed`）、MAVROS 失活或 `31011` 急停仍立即执行 `STOPALL -> STOPALL_OK` 硬停并清除进样会话。Web 手动关泵锁存手动覆盖状态直至会话结束；`31011` 急停锁存停机标志阻止自动重启，需 `MISSION_CURRENT` 重启信号或退出 `AUTO`/上锁方可恢复。
+- **连续走航模式 vs 旧间隔模式**：开关位置在 Web 配置节 `mapping_profile.survey_continuous_mode`（`frontend/src/pages/Settings.tsx` 提供开关）、`usv_bringup.launch` 参数 `survey_continuous_mode`（默认 `true`）；地面站「采样配置」与 Web「走航门控配置」同步提供 `survey_reaction_lag_s`（0–600 s）、`survey_tail_flush_margin_s`（0–120 s，默认 `5.0`）、`survey_tail_flush_rpm`（0 或 0.1–20 RPM）。连续模式下，`31015` 跳过旧最小距离/航速门控并在真实模式执行单次 `AutomationPreflight` 后以 `loop_count=0`、`stop_on_finish=False` 连续执行微泵交替步序直到 `31016` / `31011` / `"Mission Complete"`，全程只开 **1 个** `sample_window` 并随每帧记录 1 起始 `loop_index`；旧间隔模式门控（`survey_interval_s`、`survey_min_distance_m`、`survey_min_speed_mps`、`survey_max_speed_mps`）**仅在 `survey_continuous_mode=false` 时生效**，按每轮单独开窗与生成 UUID。
 
 ### 全任务轨迹 `track.csv` 与 `.zip` 归档契约
 
