@@ -30,7 +30,7 @@ Updated: 2026-12-10
 | 名称 | 类型 | 方向 | 说明 |
 |---|---|---|---|
 | `/usv/payload_command` | `String(JSON)` | bridge -> trigger | `{executor, values:[cmd,param1,param2,target_sys,target_comp,src_sys,src_comp,request,session,tcp_session]}`，固定首次转发的执行实例；`recover_only:true` 只查询已知结果 |
-| `/usv/payload_protocol` | `String(JSON)` | trigger -> bridge | `{version,executor,tcp_session,source_monotonic}`；回显已处理的 TCP 会话，供 bridge 安排结果恢复 |
+| `/usv/payload_protocol` | `String(JSON)` | trigger -> bridge | `{version,executor,tcp_session,source_monotonic,lab_mode}`；回显已处理的 TCP 会话供 bridge 安排结果恢复，并同步当前实验模式编码（`0` 真机、`1` 实验真机、`2` 实验模拟） |
 | `/usv/mavlink_cmd_rx` | `Float32MultiArray` | bridge -> trigger | 旧 7 元飞控内部事件、无关联兼容 STOP；关联请求须经执行实例封装 |
 | `/usv/fcu_sampling` | `String(JSON)` | bridge -> trigger | 本次航点采样的 `start/cancel`、`fcu_token`、`sample_id`、`waypoint_seq`、`waypoint_index`，以及 `"mission_complete"` / `"mission_restarted"`（来自 `STATUSTEXT` 与 `MISSION_CURRENT`） |
 | `/mavros/mission/waypoints` | `mavros_msgs/WaypointList` | MAVROS -> trigger | 监听 `AUTO` 航线实质变更（比较 `waypoints[1:]`，忽略 `seq=0` Home 点） |
@@ -96,8 +96,8 @@ Updated: 2026-12-10
 | 31011 | 停止采样 | `mavlink_trigger_node.py` |
 | 31012 | 暂停采样 | `mavlink_trigger_node.py` |
 | 31013 | 恢复采样 | `mavlink_trigger_node.py` |
-| 31014 | 校准/`CALXYZA` | `mavlink_trigger_node.py` -> `/usv/pump_command` |
-| 31015 | 开始走航采样 | `mavlink_trigger_node.py` |
+| 31014 | 校准/`CALXYZA` | `mavlink_trigger_node.py` -> `/usv/pump_command`（`param1` 按位掩码 `X=1,Y=2,Z=4,A=8` 指定参与轴，`0` 时读取 `pump_settings.calibration_axes`） |
+| 31015 | 开始走航采样 | `mavlink_trigger_node.py`（地面站侧 `param2=1` 表示“实验室仅测预准备”，只追踪载荷 Preflight 至 `USV_STAT=14` 而不联动飞控设 HOME/切 AUTO/RTL） |
 | 31016 | 停止走航采样 | `mavlink_trigger_node.py` |
 | 31017 | 设置分光基线 | `mavlink_trigger_node.py` |
 | 31018 | 分光采集开始 | `mavlink_trigger_node.py` |
@@ -124,7 +124,7 @@ Updated: 2026-12-10
 
 关联 USVE1 同时结束原生队列和 QML 收执等待；按钮直接绑定原生 `pendingMavCommands` 通知。标准 ACK 不释放或续期关联请求，迟到旧 ACK 无法清除后续同 command 的新请求。接单超时显示“响应超时”，保留停止入口、任务身份与后续状态，不设置整船锁，也不创建新 START 请求。
 
-Web `/api/calibration/start` 与 QGC 31014 统一调用泵节点 `calibration_start`，从 Web 保存的 `calibration.json` 读取所选轴零点，使用新鲜原始角度计算最短相对 R/PID，逐轴真实 PID_DONE 后完成。缺失标定或过期角度拒绝运动，失败/取消沿用 STOPALL_OK 核验。独立回零只做 PIDQUERY 屏障与回零；自动化仍保留回零、正转360°补偿、油相分隔。Web 修改零点后立即更新快照，bridge 每次发送显示帧重读同一文件，内部原始角度不扣偏移。
+Web `/api/calibration/start`（未传 `motors` 时）与地面站 `31014`（`param1=0`）均回退读取 `pump_settings.calibration_axes`（默认 `["X","Y","Z","A"]`）；`31014` `param1` 为 `1..15` 时按位掩码（`X=1, Y=2, Z=4, A=8`）仅对选定轴执行相对零点归零，未安装轴可跳过。从 `calibration.json` 读取所选轴零点，使用新鲜原始角度计算最短相对 R/PID，逐轴真实 `PID_DONE` 后完成；缺失标定、非法掩码或过期角度拒绝运动。归零失败（`pid_fail`、`pid_timeout`、`calibration_timeout`）或取消触发 `STOPALL_OK` 核验，`STOPALL_OK` 确认后清除可恢复控制锁并保留历史错误/保持看门狗心跳与分光采集运行，不再因锁存误断 `WATCHDOG:KEEPALIVE`。Web 修改零点后立即更新快照，bridge 每次发送显示帧重读同一文件，内部原始角度不扣偏移。
 
 `status` 的接收序号是客户端计数，`USV_STAT` 数值不变也会递增，因此“收到一帧 Idle”本身不能证明某个任务已经结束。旧任务自动进入历史必须有自己的结束依据，且该依据必须早于用来判定的那帧 Idle：
 
@@ -182,6 +182,7 @@ ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服�
 | `USV_EHEAP` | ESP32 可用 heap 百分比，单位 `%`；未知为 `-1` |
 | `USV_ADS` | 0 未知、1 停止确认、2 启动中、3 采集中、4 错误、5 停止未确认 |
 | `USV_PROTO` | 当前关联请求协议版本 1；过期/未知不得开放新动作 |
+| `USV_LAB` | 实验模式状态：`0` 关闭（真机）、`1` 实验真机数据（`data_source=real`）、`2` 实验模拟数据（`data_source=simulated`）；3 秒新鲜期门控 |
 | `USV_SMPL` | 旧飞控兼容的定点采样触发 |
 | `USV_SURV` | 固件触发走航采样开关 |
 | `USV_DONE/USV_FAIL` | 旧飞控兼容的采样完成和取消通知 |
@@ -204,7 +205,7 @@ ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服�
 
 | 可恢复（确认停止后清除） | 需各自恢复条件（停止不清除） |
 |---|---|
-| `cleanup_failed`、`spectrometer_*`（分光会话类） | `disconnected`、`reconnecting`、`owner_lost`、`watchdog_tripped`、校准失败 |
+| `cleanup_failed`、`spectrometer_*`（分光会话类）、`pid_fail`、`pid_timeout`、`calibration_timeout` | `disconnected`、`reconnecting`、`owner_lost`、`watchdog_tripped` |
 
 分光停止与全输出停止是两个范围，分别报告：`spectrometer_stop` 返回 `ads_stop` 与 `outputs_stop`，只有本次确实停止并确认了对应范围才为真。只发送 `ADSSTOP` 时 `outputs_stop` 为假（即使当时没有自动化任务，手动进样泵仍可能在运行），`ads_stop` 由 `ADS_OK:STOP` 单独证明，仅停分光成功仍让该命令自身成功。`USV_STAT` 在明确 `stopped` 且无进行中任务时回到 `0`（空闲），历史失败仅通过 `terminal_reason`/请求日志查看。
 
@@ -319,7 +320,7 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 - 航点采样配置 CRUD。
 - 采样窗口 API：`GET /api/data/mission/<id>/samples`、`GET /api/data/mission/<id>/sample/<sample_id>`、`GET /api/data/mission/<id>/sample/<sample_id>/raw?limit=2000&offset=0`、`GET /api/data/mission/<id>/raw.csv`（含 1 起始 `loop_index` 与按任务共享 `CLOCK_MONOTONIC` 基准锚定的单调整数 `received_at_ms`）、`GET /api/data/mission/<id>/track.csv`（全任务无截断 GNSS 轨迹，优先流式读取 `raw/gnss_track.jsonl`，兼容回退 `track_points`，含任务前 10 分钟预缓存）、`POST /api/data/mission/<id>/sample/<sample_id>/manual-result`。
 - 整任务归档：`GET /api/data/mission/<id>/archive` 下载 ZIP，根目录 `mission_<id>/` 下包含 `mission.json`、`summary.csv`、`raw.csv`、`track.csv`、各采样窗口 JSONL/CSV 以及 `raw/gnss_track.jsonl`（若存在）。
-- 实验模式 Lab：`GET/POST /api/lab/config`、`POST /api/lab/start`、`POST /api/lab/stop`、`GET /api/lab/status`、`GET/POST /api/lab/water-area`、`POST /api/lab/mission`、`POST /api/lab/route/auto-scan`、`POST /api/lab/mission/import-qgc`。
+- 实验模式 Lab：`GET/POST /api/lab/config`（已纳入 MAVLink 电台 RPC `ros_radio` 白名单，可在地面站通过数传直接读写 `enabled`/`data_source` 等实验配置）、`POST /api/lab/start`、`POST /api/lab/stop`、`GET /api/lab/status`、`GET/POST /api/lab/water-area`、`POST /api/lab/mission`、`POST /api/lab/route/auto-scan`、`POST /api/lab/mission/import-qgc`。
 - 污染物 surface：`GET /api/data/mission/<id>/surface`、`GET /api/map/live/surface`，支持 `metric`、`size`、`power`、`include_lab`、`download`。
 - 日志列表、日志读取、日志下载。
 - 链路诊断、电台状态、bridge 诊断。
