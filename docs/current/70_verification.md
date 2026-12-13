@@ -320,6 +320,17 @@ QGC 启动/普通停止离线回归：ROS 下 `python -B -m unittest discover -s
 | QGC `31015` 完航收敛与根仓契约 | `WQ-USV-QGroundControl` 执行 `python -m pytest custom/tests/test_usv_qgc_contract.py -q`；总仓库执行 `python -B -m unittest discover -s docs/tools` 与 `python docs/tools/check_workspace_compatibility.py` | `40 passed, 28 subtests passed`：覆盖 `31015` 在 `mission_complete`/`survey_completed`（或 `31016` / 失败）收敛、`cleanup_failed` 阻止收敛与阻止自动重开 `nextSurveyAttempt`；总仓库单元与跨仓源码契约零报错 |
 | 实船/台架待验（尚未执行） | Linux/WSL + Jetson + Qt/QGC + DetFirmware + ArduPilot Rover | 28 项 Linux/WSL POSIX bash 用例、QGC Qt/C++ 全量编译、Jetson `systemd`/`NetworkManager`/`catkin_make`、`keep_running` 时 `PUMP:STATUS` 与全量 `lead_time_s`、`31016` 步进停机不误停进样、`31011` 急停全泵、`track.csv` preroll 与实船无线升级全链路 |
 
+## 走航去分光门禁、自动分光/基线与地面站自动起航/返航验证（2026-12-13）
+
+| 项 | 方法 | 通过标准与实际结果 |
+|---|---|---|
+| 走航冷分光自动启动、自动基线与 bridge 仲裁 | 在 `src/usv_ros` 执行 `python -B -m unittest tests.test_survey_spectro_autostart tests.test_payload_status_arbitration tests.test_preflight_stop_races tests.test_mavlink_command_compat tests.test_hardware_runtime_sync tests.test_mission_continuous_injection_and_survey` | 205 项中 203 项通过；2 项基线既有失败（`test_rover_nav_script_time_is_the_only_mission_sampling_trigger`、`test_web_map_config_serves_offline_tile_proxy_without_amap_key`，已在干净 `HEAD ddaf3b9f` worktree 复现）。新增 4 项 `SurveySpectroAutostartTests`（冷分光绕过门禁进入 `WAITING_STABLE:survey_preflight`、稳定 10 s 均值自动基线、失败重试 `spectrometer_not_ready`、`spectro_wait` 期间 `i2c_error` 不锁存故障）及 `MISSION_CURRENT` 隔离/预准备覆盖 `USV_STAT=8` 全通过 |
+| ROS 非地图全量离线回归 | 在 `src/usv_ros` 执行 `python -B tests/run_non_map_tests.py` | Selected 927（排除地图相关 130 项），skipped=34，921 项通过；其余 5 fail + 1 error 均为 `HEAD ddaf3b9f` 既有失败（`test_sampling_terminal_contract` 1 error、`test_mavlink_command_compat` 1 fail、`test_real_measurement_admission` 3 fails、`test_web_automation_handoff` 1 fail），无新增失败 |
+| ROS Web 前端构建与冷分光探针 | `cd src/usv_ros/frontend && npm run build`；内联脚本运行冷分光 + `mapping_profile` 走航流 | 前端 `tsc -b && vite build` exit 0；冷分光下无 `survey_gate_skipped`，`_start_survey` 触发 `_restart_spectrometer_for_survey` 并输出 `PIDQUERY` / `PUMP:OFF` / 归零 / 360° 补偿 / `PUMP:SET:60` 串口指令 |
+| `USV-GroundStation` 协议、编排与前端验证 | 在 `d:\USV-GroundStation` 执行 `cargo test -p usv-core`、`npm test`、`npm run build` | `usv-core` 95 passed / 0 failed / 1 ignored（含 `protocol.rs` 54 passed：无分光/基线放行 `31015`、`AUTO` 强制等待 `USV_STAT=14`、自动设 HOME `179`→切 `AUTO`→`mission_complete` 自动 `RTL`、未解锁等待、`31016` 取消、失败不返航）；Vitest 12 files / 69 passed；`tsc -b && vite build` exit 0 |
+| 根仓文档与源码契约检查 | 在 `d:\usv_ws` 执行 `python -B -m unittest discover -s docs/tools` 与 `python docs/tools/check_workspace_compatibility.py` | 14 passed，`Source contracts match`（exit 0） |
+| 台架与实船（尚未验证） | Jetson + DetFirmware + ArduPilot Rover + `USV-GroundStation` 实机联调 | 本轮未连真机/实船，现场未工作根因待补充 `/usv/trigger_status`、`/usv/automation_status` 与 pump `Preflight failed:` 日志核实 |
+
 ## 污染物地图现场取证
 
 第一阶段以 Web 为主，不在 QGC 绘制污染物热力图。现场验收必须把数据、截图和 MAVLink 闭环日志放到同一个 `mission_id` 证据目录。

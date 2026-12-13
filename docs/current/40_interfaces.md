@@ -17,6 +17,13 @@ Updated: 2026-12-10
 | `mavlink_source_component` | `191` | companion component id |
 | `enable_system_health` | `true` | 启动 Jetson/ROS/ESP32 健康聚合节点 |
 | `survey_continuous_mode` | `true` | 连续走航总开关（`true`：`loop_count=0` 单窗口；`false`：旧间隔分轮） |
+| `survey_spectro_attempts` | `3` | 走航 Preflight 分光启动/等待重试次数 |
+| `survey_spectro_attempt_timeout_s` | `25.0` | 走航单次分光就绪及自动基线等待超时（s） |
+| `survey_spectro_fresh_window_s` | `5.0` | 走航分光帧宽松有效窗（s） |
+| `survey_auto_baseline_window_s` | `10.0` | 走航自动基线稳定采样窗口（s） |
+| `survey_auto_baseline_max_rsd` | `0.02` | 走航自动基线最大相对标准偏差 |
+
+> 注：`survey_require_valid_spectrometer` 已废弃（保留兼容解析，不再作为走航触发门禁）。
 
 ## ROS Topics / Services
 
@@ -102,12 +109,12 @@ Updated: 2026-12-10
 
 | 命令 | 关联接单结果 | 动作完成条件 | 状态变化 | QGC 接单等待期限 | 后端重试 | 失败后恢复 |
 |---:|---|---|---|---|---|---|
-| 31010 | `request/accepted`＝启动准入通过 | 对应 `terminal`；进入采样仅证明执行 | `USV_STAT` 8→1/2 | 5s | 不自动 | 停止确认后按当前状态恢复；缺什么补什么 |
+| 31010 | `request/accepted`＝启动准入通过（当前不校验测量，见下文准备门禁） | 对应 `terminal`；进入采样仅证明执行 | `USV_STAT` 8→1/2 | 5s | 不自动 | 停止确认后按当前状态恢复；缺什么补什么 |
 | 31011 | `request/accepted`＝本次 `STOPALL_OK` | accepted 即本次停止结果；当前新状态是恢复的补充证据 | `USV_STAT`→0/12 | 15s | 可重发，同身份只重放结果 | 通信锁可由本次结果及同步状态解除 |
 | 31012 | `request/accepted` | 状态进入 11 是异步证据，不是接单条件 | `USV_STAT`=11 | 5s | 不自动 | 用 31013 或 31011 |
 | 31013 | `request/accepted` | 状态回到 1/2 是异步证据 | `USV_STAT`=1/2 | 5s | 不自动 | 失败用 31011 |
 | 31014 | `request/accepted` | 对应 `terminal` | `USV_STAT`=4 | 5s | 不自动 | 31011 → 重新校准 |
-| 31015 | `request/accepted` | 每个 attempt 一个 `terminal`；单样本成功不结束调度，`terminal.reason` 为 `mission_complete` 或 `survey_completed`（含 `31016`）时结束走航并收敛；若 `cleanup_failed=true` 则阻止收敛且不再自动放行 `nextSurveyAttempt` | `USV_STAT`=14 | 5s | 不自动 | 31016 或 31011 |
+| 31015 | `request/accepted` | 每个 attempt 一个 `terminal`；启动后不再前置校验分光门禁，而是携带 `spectrometer_autostart=True` 进入 Preflight：必要时自动重启分光、以宽松窗等待有效帧并在无基线时自动取稳定 10 秒均值设基线，最多重试 `survey_spectro_attempts` 次；单样本成功不结束调度，`terminal.reason` 为 `mission_complete` 或 `survey_completed`（含 `31016`）时结束走航并收敛；若 `cleanup_failed=true` 则阻止收敛且不再自动放行 `nextSurveyAttempt` | `USV_STAT`=8（预准备）→14（正式采集） | 5s | 不自动 | 31016 或 31011 |
 | 31016 | `request/accepted`＝走航停止受理结果 | 若已在连续走航循环中，异步切 `LOITER`（失败回退 `HOLD`）并触发两阶段优雅收尾（完成当前循环 + 油相推送）；Preflight 阶段立即清理；收尾期重复 `31016` 幂等成功 | `USV_STAT`=14（收尾中）→0/9/12/13 | 15s | 可重发 | 急停立即中断请用 `31011`；不证明无关泵输出已停止 |
 | 31017 | `request/accepted`＝基线命令成功 | `USV_BSET` 新序号（异步证据） | `USV_BSET`=1 | 5s | 不自动 | 等待有效帧后重设 |
 | 31018 | `request/accepted`＝启动命令成功（配置回显 + `ADS_OK:START`） | 首帧、基线另按真实测量判断 | `USV_ADS` 2→3 | 40s | 不自动 | 无帧时按测量状态处理，不锁船 |
@@ -146,7 +153,7 @@ QGC 只保留接单等待（`31018` 40 秒、停止类 `31011/31016/31019` 15 �
 
 `31016` 仅在存在活动走航或普通通道已受理 `31015` 时推进现有 cancellation generation；通道记录涵盖已入队尚未执行的命令。走航正式激活、发布 `survey_started` 和启动 scheduler 与 STOP 准入共用 `_command_dispatch_lock`：STOP 先取消则旧 START 不激活；START 先激活则 STOP 能观察并关闭。无走航的 `31016` 不取消独立 `31018`。满队列拒绝及同身份重放不推进 generation。
 
-ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服务初始化不阻塞采样 owner 续约。自动化准备期间使用现有 `USV_STAT=8`（准备/稳定等待），QGC 主动作提供停止准备，准备结束后进入采样状态才可暂停。QGC 手动点采样采用 Web 自动进样泵策略的速度，进样泵在准备完成后开启。
+ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服务初始化不阻塞采样 owner 续约。自动化准备期间（含走航 Preflight `WAITING_STABLE:survey_preflight`）使用现有 `USV_STAT=8`（准备/稳定等待），QGC/地面站主动作提供停止准备，准备结束进入正式走航采样循环后才切换为 `USV_STAT=14`（`SURVEYING`）；普通点采样进入采样状态才可暂停。QGC 手动点采样采用 Web 自动进样泵策略的速度，进样泵在准备完成后开启。
 
 固件缓存字段：`ardupilot-usv/Rover/GCS_MAVLink_Rover.cpp`；固件转发：`ardupilot-usv/Rover/sensors.cpp`。
 
@@ -185,9 +192,9 @@ ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服�
 
 | 阶段 | 必需条件 |
 |---|---|
-| 启动准入（31010/31015 接单） | 当前会话真实有效帧 + 基线 + 串口会话 |
+| 接单（31010/31014/31015 请求准入） | 串口会话 + 有效配置 + owner 心跳；**不要求**测量新鲜与基线，接单后立即进入机械准备 |
 | 归零 → 360° 补偿 → 油相 X 圈 → 进样预启动 | 串口会话、取消请求、真实泵角度反馈、PID 完成、owner 心跳；**不要求**测量新鲜 |
-| 交接给正式采样（preflight `verifying`） | 再次确认当前会话真实帧 + 基线；stale 但不能证明有效的数据不足以进入正式采集 |
+| 交接给正式采样（preflight `verifying`） | 首次也是唯一强制测量门禁：确认当前会话真实帧 + 基线；stale 但不能证明有效的数据不足以进入正式采集，失败以 `spectrometer_not_ready` 终止该 attempt |
 
 `ADS_OK:START` 只确认启动命令，不写入最后有效测量时间；首帧前 `spectro_state=starting` 且 `USV_VLD=0`。首帧宽限为 `max(measurement_timeout, 4s)`，超时按 `spectrometer_frame_timeout` 处理。
 
