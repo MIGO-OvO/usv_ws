@@ -79,7 +79,7 @@ ESP32 detector firmware
 | 采样或停止未收尾 | `src/usv_ros/scripts/usv_mavlink_router_bridge.py`、`src/usv_ros/scripts/mavlink_trigger_node.py`、`src/usv_ros/scripts/pump_control_node.py`。关联请求和采样握手定义在 `src/usv_ros/scripts/lib/payload_protocol.py` 与 `src/usv_ros/scripts/lib/fcu_sampling.py` |
 | QGC 命令、载荷 Fact 或面板 | `WQ-USV-QGroundControl/custom/src/FirmwarePlugin/USVFirmwarePlugin.cc`、`WQ-USV-QGroundControl/custom/src/USVPayloadFactGroup.cc`、`WQ-USV-QGroundControl/custom/res/USVPayloadPanel.qml` |
 | Web 接口、数据记录与健康状态 | `src/usv_ros/scripts/web_config_server.py`、`src/usv_ros/scripts/lib/sample_recording/`、`src/usv_ros/scripts/system_health_node.py` |
-| 地图、实验航线、液滴和科研图件 | `src/usv_ros/scripts/lib/lab_sim/`、`src/usv_ros/frontend/src/pages/Map.tsx`、`src/usv_ros/frontend/src/pages/Lab.tsx` |
+| 地图与污染分布界面 | `src/usv_ros/scripts/lib/coordinates.py`、`src/usv_ros/frontend/src/pages/Map.tsx` |
 | 检测装置串口、看门狗和分光帧 | `DetFirmware/src/main.cpp`、`DetFirmware/src/control_watchdog.h`、`DetFirmware/src/protocol_packets.h`。Windows 对端在 `MotorControlApp_Pyside6/src/core/serial_manager.py` 和 `MotorControlApp_Pyside6/src/hardware/serial_reader.py` |
 
 污染物浓度在线计算、原始分光采样窗口、`raw.csv`/`track.csv` 与 `.zip` 归档、人工浓度录入、GeoJSON/CSV 和实时 IDW 热力图由 ROS/Web（`sample_recording`）维护；连续走航模式（默认 `survey_continuous_mode=True`）下的高平台识别、两段流体延迟（$\tau_1 + \tau_2$）WGS-84 线性插值回推与桌面 SQLite 科研建库由外挂桌面伴随仓 `microdroplet-spectrum-analyzer` 承担。各端的测试入口见[验证矩阵](70_verification.md)。

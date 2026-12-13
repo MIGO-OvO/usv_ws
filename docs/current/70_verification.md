@@ -180,24 +180,9 @@ Updated: 2026-12-07
 | 测量最终边界 | ROS 内 `python -B tests/test_remaining_measurement_paths.py` | scoped 停止不等帧、lead 后重验、生产错误帧及时终止；短静默仍可有界等待 |
 | 事件首发与背压 | ROS 内 `python -B tests/test_event_delivery_priority.py` | 新转换/终态不被历史拖延、STOP 优先、容量有界、完整帧 |
 | 真实协议联测 | 真实 pymavlink 环境运行 `tests/test_bridge_qml_event_chain.py`，将其完整 MAVLink2 帧交给原生 QGC 测试 | 丢 accepted 后合法空 outcome progress 仍进入执行；最终成功必须 terminal |
-| lab_sim 库编译 | `python3 -m py_compile src/usv_ros/scripts/lib/lab_sim/*.py` | 无语法错误 |
+| 坐标库编译 | `python3 -m py_compile src/usv_ros/scripts/lib/coordinates.py` | 无语法错误 |
 | 前端构建 | `cd src/usv_ros/frontend && npm run build` | 构建成功；产物写入 `static/dist` |
 | 系统健康节点 | `rostopic echo -n 1 /usv/system_health` | Jetson、detector、ROS 节点字段存在 |
-
-## 实验仿真 Schema v2 验证
-
-坐标真源、液滴事件粒度和科研导出的验收阈值与命令（在 `src/usv_ros` 目录执行）：
-
-| 项 | 命令 | 通过标准 |
-|---|---|---|
-| 坐标 round-trip | `python3 -m unittest tests.test_lab_sim_coordinates` | WGS-84 -> GCJ-02 -> WGS-84 桂林/上海/北京点地面误差 `<=0.5 m`；非法/非有限坐标拒绝 |
-| 图面对齐 | 浏览器 Lab/Map 页 | 点击点、保存后航点 marker、船位到点 marker 中心图面距离 `<=2 CSS px` |
-| schema v2 数据类 | `python3 -m unittest tests.test_lab_sim_models` | 默认值、边界、非法 schema、JSON round-trip 通过 |
-| 坐标迁移 | `python3 -m unittest tests.test_lab_coordinate_migration` | 裸 `{lat,lng}` 按 GCJ-02 迁移幂等，响应含 `wgs84`+`gcj02`，`missing_crs` 被拒 |
-| auto-scan API | `python3 -m unittest tests.test_lab_auto_scan_api` | 返回双坐标航点与 64 位 `water_snapshot_hash`，`preview=true` 不保存 |
-| 液滴事件粒度 | `python3 -m unittest tests.test_lab_sampling_event_storage` | 1 事件=1 写入=1 `data_point`（携带 `sample_event_id`/`droplet_count`）；100 事件 => 100 点 + 100 次写入 |
-| 校准互逆 | `python3 -m unittest tests.test_lab_sim_calibration` | Beer-Lambert/工作曲线互逆误差达标；零斜率/无效电压返回 typed error |
-| 科研 surface/图件 | `python3 -m unittest tests.test_lab_surface_export` | 六层 surface polygon 外严格 mask；导出 PNG/TIFF/SVG/PDF + metadata，DPI 与像素尺寸正确 |
 
 ## MAVLink 联调
 
@@ -314,7 +299,7 @@ QGC 启动/普通停止离线回归：ROS 下 `python -B -m unittest discover -s
 | 项 | 方法 | 通过标准 |
 |---|---|---|
 | 任务级连续进样与 `31011`/完结联锁 | 在 `src/usv_ros` 目录执行 `pytest tests/test_mission_continuous_injection_and_survey.py tests/test_calibration_lifecycle.py tests/test_automation_preflight.py tests/test_sample_recording_storage.py -q`（真实 `PumpControlNode.send_command` + `_FakeSerial`） | 71 passed、19 subtests passed：`AUTO+armed` 自动建会话（默认转速 `60`）、`keep_running_check` 与 `PUMP:STATUS` 对 `PUMP_STATUS:OFF,SPD=<n>` 或缺失 `SPD=` 重启并补足 `lead_time_s`、正常完成/`31016` 发 `PIDSTOP -> PID_STOP:ALL` 保留进样泵（串口故障或 `_cleanup_failed` 时降级全停）、`31011`/急停锁存标志且 `_waypoints_cb` 忽略 Home `seq=0` 保留急停闭锁、`operator_stop` 携带 `mission_injection_session_id` 联动停机、`fcu_disarmed` 上锁取消、`"Mission Complete"`（排除 `USVE1:`）与 `MISSION_CURRENT`（仅 state `5`/`2` -> `3` 或 `>=2.0s` 稳定后触发 `mission_restarted`，`DO_JUMP` 序号回绕不误重置）、延迟 `_pending_injection_stop` 复核升级全停及非采样退出 `terminal` 收敛全通过 |
-| 连续走航单窗口与 10 分钟 preroll `track.csv` | 在 `src/usv_ros` 目录执行 `tests/test_mission_continuous_injection_and_survey.py`、`tests/test_sample_recording_storage.py` 及 `cd frontend && npm ci && npm run build` | `loop_count=0`、`Settings.tsx` `survey_continuous_mode` 开关构筑成功（exit 0）、`anchor_mission_clock` 在 preroll 写入前锚定单调整数 `received_at_ms` + 1 起始 `loop_index`（关窗后拒绝追加写帧并驱逐无 `monotonic_ms` 的旧缓存点）、`gnss_track.jsonl` + `track.csv` / `.zip` 归档（36000 点容量假定 60 Hz × 600 s 预缓存）、`_gps_cb(status=-1)` 写 `gps_lost` 与 `lab_sim` 诊断隔离；`survey_stopped` 先到时按 `attempt_id` 暂存并仍以匹配 `/usv/sampling_result` 真实 `outcome` 关窗（Preflight 中止记 `cancelled`） |
+| 连续走航单窗口与 10 分钟 preroll `track.csv` | 在 `src/usv_ros` 目录执行 `tests/test_mission_continuous_injection_and_survey.py`、`tests/test_sample_recording_storage.py` 及 `cd frontend && npm ci && npm run build` | `loop_count=0`、`Settings.tsx` `survey_continuous_mode` 开关构筑成功（exit 0）、`anchor_mission_clock` 在 preroll 写入前锚定单调整数 `received_at_ms` + 1 起始 `loop_index`（关窗后拒绝追加写帧并驱逐无 `monotonic_ms` 的旧缓存点）、`gnss_track.jsonl` + `track.csv` / `.zip` 归档（36000 点容量假定 60 Hz × 600 s 预缓存）、`_gps_cb(status=-1)` 写 `gps_lost`；`survey_stopped` 先到时按 `attempt_id` 暂存并仍以匹配 `/usv/sampling_result` 真实 `outcome` 关窗（Preflight 中止记 `cancelled`） |
 | 桌面端流体延迟插值与批量入库 | 在 `microdroplet-spectrum-analyzer` 目录执行 `cargo test --manifest-path src-tauri/Cargo.toml`、`npm test -- --run`、`npm run build` | Rust `76 passed; 0 failed; 3 ignored`（lib tests）、Vitest `10 files / 96 passed`、`vite build` exit 0：覆盖 `128 MiB` `track.csv` 上限、`raw.csv` 表头错选拦截、`{base}_track.csv` / ZIP `*_track.csv` 匹配、工作曲线 $(y-b)/a$ 反算、仅采信 `outcome` 为 `unknown`/`succeeded`/`stopped` 且非 `simulated`、`Immediate` SQLite 事务入库、跨 ±180° 经线 WGS-84 线性插值、「恢复默认参数」重置与 `Alt+ArrowLeft/Right` 无抢焦点切点及导出测试 |
 | 开机热点保留与无线热点热部署（`usv_ros#100`） | 在 `src/usv_ros` 执行 `pytest tests/test_boot_service_scripts.py tests/test_usv_cli_scripts.py tests/test_usv_cli_update.py -q` 与 `bash -n` 语法检查 | Windows 下 `29 passed, 28 skipped`（28 项 skipped 依赖 Linux/WSL bash/git）及 5 个 shell 脚本 `bash -n` 通过：覆盖单 unit `StartLimitIntervalSec=900`、`TimeoutStartSec=270`、`USV_STOP_HOTSPOT=false` 默认保热点、`is_hotspot_already_ready` 全字段校验、`flock` + `9>&-`、`-NoBuild`/`-NoAutoStash` 约束、`.tmp` 原子传包与 `status_rc == 0` + `ros_nodes: ALL_OK` 核验 |
 | QGC `31015` 完航收敛与根仓契约 | `WQ-USV-QGroundControl` 执行 `python -m pytest custom/tests/test_usv_qgc_contract.py -q`；总仓库执行 `python -B -m unittest discover -s docs/tools` 与 `python docs/tools/check_workspace_compatibility.py` | `40 passed, 28 subtests passed`：覆盖 `31015` 在 `mission_complete`/`survey_completed`（或 `31016` / 失败）收敛、`cleanup_failed` 阻止收敛与阻止自动重开 `nextSurveyAttempt`；总仓库单元与跨仓源码契约零报错 |

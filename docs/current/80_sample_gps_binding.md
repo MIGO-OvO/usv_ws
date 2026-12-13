@@ -4,8 +4,8 @@ Updated: 2026-12-07
 
 ## 范围与调用链
 
-现场入口包括 QGC 手动 [31010](40_interfaces.md#mavlink-manual-commands)、FCU 的 [31021](40_interfaces.md#mavlink-mission-command) 航点采样、走航调度（[31015 / 31016](40_interfaces.md#mavlink-manual-commands)）、lab_real 和 Web `/api/mission/start`。
-单次定点或旧间隔走航（`survey_continuous_mode=False`）一轮自动化事务（包含其配置的步骤/loop）对应一次 `SampleRecord`；默认连续走航（`survey_continuous_mode=True`，`loop_count=0`）整段 [`31015 -> 31016`](40_interfaces.md#mavlink-manual-commands) 共享 1 个 `SampleRecord`/`sample_window`，各循环高频帧通过 `raw.csv` 的 1 起始 `loop_index` 与 `track.csv` 对齐，原始分光帧和模拟液滴不分别创建顶层 `SampleRecord`。
+现场入口包括 QGC 手动 [31010](40_interfaces.md#mavlink-manual-commands)、FCU 的 [31021](40_interfaces.md#mavlink-mission-command) 航点采样、走航调度（[31015 / 31016](40_interfaces.md#mavlink-manual-commands)）和 Web `/api/mission/start`。
+单次定点或旧间隔走航（`survey_continuous_mode=False`）一轮自动化事务（包含其配置的步骤/loop）对应一次 `SampleRecord`；默认连续走航（`survey_continuous_mode=True`，`loop_count=0`）整段 [`31015 -> 31016`](40_interfaces.md#mavlink-manual-commands) 共享 1 个 `SampleRecord`/`sample_window`，各循环高频帧通过 `raw.csv` 的 1 起始 `loop_index` 与 `track.csv` 对齐，原始分光帧不分别创建顶层 `SampleRecord`。
 
 现有闭环保持：QGC → 飞控命令/mission script → bridge → trigger → pump；
 trigger 的 `sampling_context` → `sampling_started` 在同一状态发布流上传给 Web；
@@ -13,7 +13,6 @@ Web 建立 `sample_windows[]`，原始帧仍写 `raw/<mission_id>/<sample_id>.js
 `sample_windows[]` 是兼容旧 API 的持久化 SampleRecord 容器，不额外维护一份独立的记录表。
 
 trigger 终态新增 `/usv/sample_record` (`String(JSON)`)；FCU `/usv/sampling_result` 增加嵌套 `sample_record`，顶层旧整数 `sample_id` 不变。
-模拟事件与聚合电压也携带同一 `sample_record`；模拟测量通过同一状态流的 `sampling_measurement:<JSON>` 写入窗口，避免依赖跨话题先后顺序。
 Web 直接启动的记录通过现有 samples API 读取；它不经过 trigger 的终态话题。
 
 ## 数据约定
@@ -25,9 +24,9 @@ Web 直接启动的记录通过现有 samples API 读取；它不经过 trigger 
 | `timestamp_start` / `timestamp_end` | Unix 秒；开始为主机提交采样的时刻，结束前为 null |
 | `latitude` / `longitude` | 开始位置，WGS84 度；绝不从结束位置补写 |
 | `altitude` | NavSatFix 高度（米，通常 WGS84 椭球高）；缺失为 null，不假称海拔 |
-| `gps_timestamp` | NavSatFix `header.stamp` 的 ROS 秒值，不假称原始 GNSS UTC；仿真无实测 GPS 时间时为 null |
+| `gps_timestamp` | NavSatFix `header.stamp` 的 ROS 秒值，不假称原始 GNSS UTC |
 | `position_age_s` | 开始时 GPS 源时间年龄，冻结后不继续增长 |
-| `position_source` / `simulated` | `gps`/false、`<source>_no_gps`/false 或 `lab_sim`/true；历史无上下文数据标 `legacy_unknown` |
+| `position_source` / `simulated` | `gps`/false 或 `<source>_no_gps`/false；历史无上下文数据标 `legacy_unknown` |
 | `waypoint_id` | 已知关联航点；未知为 null。旧 `waypoint_seq` 的兼容语义保留 |
 | `mission_id` | Web 持久化时绑定归档任务 ID；trigger 没有获知任务 ID 时为 null，不用 FCU script ID 冒充 |
 | `mavlink_sample_id` | 可选的 1..65535 FCU 握手编号，不具有跨任务唯一性 |
@@ -40,16 +39,15 @@ Web 直接启动的记录通过现有 samples API 读取；它不经过 trigger 
 
 ## 可选 GPS 快照与边界
 
-所有真实入口在首次进样/自动化调用前建立 acquisition context，优先冻结有效 GPS，但定位不是采样准入门槛。Web、QGC 手动、FCU、survey、lab_real 共用此策略；旧 `require_gps` / `survey_require_gps` 仅兼容读取，不能恢复旧门槛。真实测量、基线、设备准备与安全控制门禁仍独立生效。
+所有真实入口在首次进样/自动化调用前建立 acquisition context，优先冻结有效 GPS，但定位不是采样准入门槛（走航预准备 `31015` 同样不要求 GPS，但在地面站准备设 HOME / 切 AUTO 起航前若 GPS 无效会暂停在 `WaitingGps` 并提醒用户）。Web、QGC 手动、FCU、survey 共用此策略；旧 `require_gps` / `survey_require_gps` 仅兼容读取，不能恢复旧门槛。真实测量、基线、设备准备与安全控制门禁仍独立生效。
 
-缺失、失锁或过期时记录空坐标，`position_source=<source>_no_gps`、`simulated=false`、`gps_required=false`，并保留 `gps_rejection_reason`。不绑定模拟船位、不事后回填采样起点、不作为地图定位点；无 GPS 不代表仿真模式。`GET /api/gps` 提供硬件定位有效性、原因、WGS84 经纬度、海拔和数据年龄。
+缺失、失锁或过期时记录空坐标，`position_source=<source>_no_gps`、`simulated=false`、`gps_required=false`，并保留 `gps_rejection_reason`。不绑定模拟船位、不事后回填采样起点、不作为地图定位点。`GET /api/gps` 提供硬件定位有效性、原因、WGS84 经纬度、海拔和数据年龄。
 
 - `survey_max_position_age_s` / `sampling_max_position_age_s` 默认 2 秒，只约束坐标能否绑定；0、负数、NaN 回退 2 秒，不代表无限期有效。
 - 纬经度必须有限且在合法范围，NavSatFix status >= 0；不合格只拒绝坐标快照，不拒绝采样。
 - 新鲜度使用 Jetson 本地 monotonic 接收年龄。FCU/MAVROS `header.stamp` 属于另一时钟域，只作诊断，不用跨时钟偏差拒绝新鲜 fix。持续重放旧定位的源端问题仍需现场核验。
 - 无效定位消息替换旧缓存，防止失锁后沿用旧有效点。默认正好 2 秒可绑定，超过 2 秒记空坐标。
-- waypoint 在 LOITER 稳定等待后冻结，manual 和 FCU 在进样前冻结；间隔走航模式（`survey_continuous_mode=False`）按每轮 survey 单独冻结并生成 UUID，默认连续走航模式（`survey_continuous_mode=True`，`loop_count=0`）全程使用单个 `sample_window` 与唯一 UUID，各微泵循环通过 `raw.csv` 的 `loop_index` 区分，lab_real 使用硬件 GPS。
-- lab_sim 使用显式模拟坐标，不要求硬件 GPS；模拟走航优先使用 lab status 船位，兼容原有可用位置输入。仿真记录明确标 simulated，不能冒充现场点。
+- waypoint 在 LOITER 稳定等待后冻结，manual 和 FCU 在进样前冻结；间隔走航模式（`survey_continuous_mode=False`）按每轮 survey 单独冻结并生成 UUID，默认连续走航模式（`survey_continuous_mode=True`，`loop_count=0`）全程使用单个 `sample_window` 与唯一 UUID，各微泵循环通过 `raw.csv` 的 `loop_index` 区分。
 - 采样期间船位移动或 GPS 失锁，不改已冻结的位置；下一次采样重新检验。FCU 是否成功放行仍由匹配 ID 的真实任务结果或显式 SKIP 决定，不能由 GPS 有无或清理结束推断。
 - bench 调试的低层电机、进样、分光连续流及直接 ROS pump 控制服务不是地理采样 API，本次不禁止这些调试接口；正式现场采样须走上述入口。ROS 控制网仍需访问隔离。
 
@@ -85,12 +83,12 @@ Web 直接启动的记录通过现有 samples API 读取；它不经过 trigger 
 ## 涉及文件与原因
 
 - `src/usv_ros/scripts/lib/sample_recording/record.py`：共享可选 GPS、不可回填快照和 SampleRecord 构造。
-- `scripts/mavlink_trigger_node.py`：所有现场/实验入口绑定、模拟船位订阅、每轮 survey 唯一记录、关联结果发布。
+- `scripts/mavlink_trigger_node.py`：所有采样入口绑定、每轮 survey 唯一记录、关联结果发布。
 - `scripts/lib/sample_recording/models.py`、`storage.py`：窗口复用标准字段、UUID、防重复建档、原始统计与测量保留。
-- `scripts/web_config_server.py`：直接启动可选 GPS、冻结位置、模拟事件记录、真实工作曲线结果；真实窗口以匹配的最终结果关窗，不把 pump finished 当作任务成功。
+- `scripts/web_config_server.py`：直接启动可选 GPS、冻结位置、真实工作曲线结果；真实窗口以匹配的最终结果关窗，不把 pump finished 当作任务成功。
 - `launch/usv_bringup.launch`：安全默认值与可配置现场 freshness。
 - `tests/test_sample_gps_binding.py`、`gps_fixtures.py`：GPS/时间/移动/一致性/去重验证。
-- `tests/test_sampling_context_contract.py`：Web 准入、真实归档和同流模拟测量落盘验证。
+- `tests/test_sampling_context_contract.py`：Web 准入与真实归档落盘验证。
 - `tests/test_mavlink_command_compat.py`、`test_fcu_sampling_result.py`、`test_sampling_cleanup_ownership.py`、`test_hardware_runtime_sync.py`：旧安全/兼容测试补入有效 GPS 与 ROS 时钟夹具，不移除原有断言。
 - 根 `docs/current/00_index.md`、`40_interfaces.md` 与本文：接口约定和验证步骤。
 
@@ -98,13 +96,13 @@ Web 直接启动的记录通过现有 samples API 读取；它不经过 trigger 
 
 ## 现场验收（先系泊/断开推进输出，再低速受控水域）
 
-1. 成套停止旧 ROS 进程，备份现场配置/数据，同步 usv_ros；Jetson 执行 `python3 -m unittest discover -s tests -p 'test_sample_gps_binding.py'` 和相关采样回归。检查配置/launch 的两个年龄门槛均为 2 秒，真实模式关闭模拟数据源。
+1. 成套停止旧 ROS 进程，备份现场配置/数据，同步 usv_ros；Jetson 执行 `python3 -m unittest discover -s tests -p 'test_sample_gps_binding.py'` 和相关采样回归。检查配置/launch 的两个年龄门槛均为 2 秒。
 2. 检查 `/mavros/global_position/global`：status >= 0，header.stamp 正常，定位持续更新。确认 ROS/MAVROS 时间同步；不要用反复发布旧 stamp 的定位充当新数据。
 3. 分别用 QGC 手动、NAV_SCRIPT_TIME、Web start、survey（`31015`）发起采样。对照 `/usv/trigger_status` 中 sampling_context、`/usv/sample_record`（trigger 来源）和 `GET /api/data/mission/<id>/samples`：单点及旧间隔走航（`survey_continuous_mode=False`）每轮一个 UUID，默认连续走航（`survey_continuous_mode=True`）整段单个 `sample_window`/UUID；起止时间、坐标、age、关联航点、光谱/水质字段齐全，raw 文件可读取。
 4. 在系泊台架停发 GPS 超过 2 秒后重试。设备与真实测量准备满足时应允许采样、坐标为 null；不因此伪造成功。另测 status=-1、非法坐标和时钟偏差：前两者记空坐标，源时钟偏差不否决本地新鲜 fix。不要在真实航行中注入假定位。
 5. 在 A 点启动一次采样，采样过程中缓慢移动到 B 点；记录 latitude/longitude 与 gps_start 必须为 A，gps_end/实时轨迹允许为 B。下一轮 UUID 不同且绑定新的开始位置。
 6. 若启用旧间隔走航模式（`survey_continuous_mode=False`），survey 连续执行至少 3 轮，核对 3 个不同 UUID/原始文件；若使用默认连续走航模式（`survey_continuous_mode=True`，可在 Web `Settings` 页切换），核对全程仅生成 1 个 `sample_window`、`anchor_mission_clock` 在 preroll 写入前锚定单调时钟、发送 [`31016`](40_interfaces.md#mavlink-manual-commands) 或完航且已进入正式采集后以 `outcome="succeeded"` 关窗（Preflight 期间中止记 `cancelled`），且 `raw.csv` 记录 1 起始递增 `loop_index` 与全任务 `track.csv`（含基于 `monotonic_ms` 的 10 分钟 `preroll`，缺省单调时间戳的旧缓存点不混入）。GPS 丢失（`status=-1`、越界坐标或诊断掉线）时在 `gnss_track.jsonl`/`track.csv` 写入 `valid=false`、`gps_lost=true`、`position_source="gps_lost"`，经纬度留空、不事后回填。
-7. lab_sim 离线运行，与现场 samples API 比较字段集合；检查 simulated=true、position_source=lab_sim、无假 GPS 时间。lab_real 无硬件 GPS 可以采样但必须有真实测量与基线，不能绑定虚拟船位。
+7. 检查各入口无硬件 GPS 时 `simulated=false`、坐标为空、`gps_required=false`。
 8. 测试重复 started/终态、失败、停止、进程重启及网络短断；不能由重复终态放行新 FCU 任务。重启未完成记录按现有 interrupted 语义处理，不伪造成功或结束坐标。
 9. QGC 确认 26 字段、明确采集状态及关联事件正常；停止不以 VLD=0 冒充硬件确认。样本点仍经 ROS/API 查看。本轮按用户要求跳过地图测试。
 

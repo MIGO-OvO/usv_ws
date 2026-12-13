@@ -30,7 +30,7 @@ Updated: 2026-12-10
 | 名称 | 类型 | 方向 | 说明 |
 |---|---|---|---|
 | `/usv/payload_command` | `String(JSON)` | bridge -> trigger | `{executor, values:[cmd,param1,param2,target_sys,target_comp,src_sys,src_comp,request,session,tcp_session]}`，固定首次转发的执行实例；`recover_only:true` 只查询已知结果 |
-| `/usv/payload_protocol` | `String(JSON)` | trigger -> bridge | `{version,executor,tcp_session,source_monotonic,lab_mode}`；回显已处理的 TCP 会话供 bridge 安排结果恢复，并同步当前实验模式编码（`0` 真机、`1` 实验真机、`2` 实验模拟） |
+| `/usv/payload_protocol` | `String(JSON)` | trigger -> bridge | `{version,executor,tcp_session,source_monotonic}`；回显已处理的 TCP 会话供 bridge 安排结果恢复 |
 | `/usv/mavlink_cmd_rx` | `Float32MultiArray` | bridge -> trigger | 旧 7 元飞控内部事件、无关联兼容 STOP；关联请求须经执行实例封装 |
 | `/usv/fcu_sampling` | `String(JSON)` | bridge -> trigger | 本次航点采样的 `start/cancel`、`fcu_token`、`sample_id`、`waypoint_seq`、`waypoint_index`，以及 `"mission_complete"` / `"mission_restarted"`（来自 `STATUSTEXT` 与 `MISSION_CURRENT`） |
 | `/mavros/mission/waypoints` | `mavros_msgs/WaypointList` | MAVROS -> trigger | 监听 `AUTO` 航线实质变更（比较 `waypoints[1:]`，忽略 `seq=0` Home 点） |
@@ -44,12 +44,8 @@ Updated: 2026-12-10
 | `/usv/pump_command` | `String` | trigger/Web -> pump | 下发检测装置文本命令 |
 | `/usv/pump_status` | `String` | pump -> Web/trigger | 泵控和自动化状态 |
 | `/usv/pump_angles` | `String` | pump -> bridge/Web | X/Y/Z/A 角度 |
-| `/usv/spectrometer_voltage` | `String` | pump/trigger -> bridge/Web | 电压、吸光度、基线、有效位；实验模拟下由 trigger 发布液滴事件聚合值 |
+| `/usv/spectrometer_voltage` | `String` | pump/trigger -> bridge/Web | 电压、吸光度、基线、有效位 |
 | `/usv/spectrometer_raw` | `String(JSON)` | pump -> Web | 原始分光帧；Web 在采样窗口打开期间写入 `data/missions/raw/<mission_id>/<sample_id>.jsonl` |
-| `/usv/lab_sim/sample_event` | `String(JSON)` | trigger -> Web | 实验定点采样液滴事件明细：`event_id`、`mode`、`droplets[]`、`mean`、`valid_count`、`quality_flags` |
-| `/usv/lab_sim/command` | `String(JSON)` | Web -> lab_sim | 实验仿真控制：`config`、`start`、`stop`、`waypoints` |
-| `/usv/lab_sim/status` | `String(JSON)` | lab_sim -> Web | 虚拟船位、航向、运行状态（latched） |
-| `/usv/lab_sim/waypoint_reached` | `String(JSON)` | lab_sim -> trigger | 虚拟航点到达事件，不污染 `/mavros/mission/reached` |
 | `/usv/detector_health` | `String(JSON)` | pump -> system/Web | ESP32 温度、heap、任务栈水位等 |
 | `/usv/system_health` | `String(JSON)` | system -> Web/bridge | Jetson、ESP32、ROS 节点聚合健康状态 |
 | `/usv/bridge_diagnostics` | `String` | bridge -> Web | router bridge 诊断 |
@@ -97,7 +93,7 @@ Updated: 2026-12-10
 | 31012 | 暂停采样 | `mavlink_trigger_node.py` |
 | 31013 | 恢复采样 | `mavlink_trigger_node.py` |
 | 31014 | 校准/`CALXYZA` | `mavlink_trigger_node.py` -> `/usv/pump_command`（`param1` 按位掩码 `X=1,Y=2,Z=4,A=8` 指定参与轴，`0` 时读取 `pump_settings.calibration_axes`） |
-| 31015 | 开始走航采样 | `mavlink_trigger_node.py`（地面站侧 `param2=1` 表示“实验室仅测预准备”，只追踪载荷 Preflight 至 `USV_STAT=14` 而不联动飞控设 HOME/切 AUTO/RTL） |
+| 31015 | 开始走航采样 | `mavlink_trigger_node.py`（始终走真实硬件 `AutomationPreflight` + `AutomationEngine`，预准备阶段不检查 GPS；`USV-GroundStation` 仅在收到 `USVE1` 执行证据且 `USV_STAT=14`、解锁后，准备发 `DO_SET_HOME(179)` / 切 `AUTO(176)` 前检查 GPS 有效性——若 GPS 无效则暂停在 `WaitingGps` 并提醒操作员，GPS 恢复有效后自动继续起航） |
 | 31016 | 停止走航采样 | `mavlink_trigger_node.py` |
 | 31017 | 设置分光基线 | `mavlink_trigger_node.py` |
 | 31018 | 分光采集开始 | `mavlink_trigger_node.py` |
@@ -114,7 +110,7 @@ Updated: 2026-12-10
 | 31012 | `request/accepted` | 状态进入 11 是异步证据，不是接单条件 | `USV_STAT`=11 | 5s | 不自动 | 用 31013 或 31011 |
 | 31013 | `request/accepted` | 状态回到 1/2 是异步证据 | `USV_STAT`=1/2 | 5s | 不自动 | 失败用 31011 |
 | 31014 | `request/accepted` | 对应 `terminal` | `USV_STAT`=4 | 5s | 不自动 | 31011 → 重新校准 |
-| 31015 | `request/accepted` | 每个 attempt 一个 `terminal`；启动后不再前置校验分光门禁，而是携带 `spectrometer_autostart=True` 进入 Preflight：必要时自动重启分光、以宽松窗等待有效帧并在无基线时自动取稳定 10 秒均值设基线，最多重试 `survey_spectro_attempts` 次；单样本成功不结束调度，`terminal.reason` 为 `mission_complete` 或 `survey_completed`（含 `31016`）时结束走航并收敛；若 `cleanup_failed=true` 则阻止收敛且不再自动放行 `nextSurveyAttempt` | `USV_STAT`=8（预准备）→14（正式采集） | 5s | 不自动 | 31016 或 31011 |
+| 31015 | `request/accepted` | 每个 attempt 一个 `terminal`；启动后不再前置校验分光门禁，而是携带 `spectrometer_autostart=True` 进入 Preflight：必要时自动重启分光、以宽松窗等待有效帧并在无基线时自动取稳定 10 秒均值设基线，最多重试 `survey_spectro_attempts` 次；地面站要求关联 `USVE1` `progress`/`terminal(succeeded)`（含非空 `attempt_id`）与命令后刷新的 `USV_STAT=14` 双重证据方可判定预准备完成（若 4 秒宽限期内或 `USV_STOT=0` 持续 1.5 秒仍无执行证据，则拦截假完成并置 `preflight_skipped` 阻断起航）；单样本成功不结束调度，`terminal.reason` 为 `mission_complete` 或 `survey_completed`（含 `31016`）时结束走航并收敛；若 `cleanup_failed=true` 则阻止收敛且不再自动放行 `nextSurveyAttempt` | `USV_STAT`=8（预准备）→14（正式采集） | 5s | 不自动 | 31016 或 31011 |
 | 31016 | `request/accepted`＝走航停止受理结果 | 若已在连续走航循环中，异步切 `LOITER`（失败回退 `HOLD`）并触发两阶段优雅收尾（完成当前循环 + 油相推送）；Preflight 阶段立即清理；收尾期重复 `31016` 幂等成功 | `USV_STAT`=14（收尾中）→0/9/12/13 | 15s | 可重发 | 急停立即中断请用 `31011`；不证明无关泵输出已停止 |
 | 31017 | `request/accepted`＝基线命令成功 | `USV_BSET` 新序号（异步证据） | `USV_BSET`=1 | 5s | 不自动 | 等待有效帧后重设 |
 | 31018 | `request/accepted`＝启动命令成功（配置回显 + `ADS_OK:START`） | 首帧、基线另按真实测量判断 | `USV_ADS` 2→3 | 40s | 不自动 | 无帧时按测量状态处理，不锁船 |
@@ -182,7 +178,6 @@ ROS bridge 启动后立即发送 component 191 心跳，trigger 的 MAVROS 服�
 | `USV_EHEAP` | ESP32 可用 heap 百分比，单位 `%`；未知为 `-1` |
 | `USV_ADS` | 0 未知、1 停止确认、2 启动中、3 采集中、4 错误、5 停止未确认 |
 | `USV_PROTO` | 当前关联请求协议版本 1；过期/未知不得开放新动作 |
-| `USV_LAB` | 实验模式状态：`0` 关闭（真机）、`1` 实验真机数据（`data_source=real`）、`2` 实验模拟数据（`data_source=simulated`）；3 秒新鲜期门控 |
 | `USV_SMPL` | 旧飞控兼容的定点采样触发 |
 | `USV_SURV` | 固件触发走航采样开关 |
 | `USV_DONE/USV_FAIL` | 旧飞控兼容的采样完成和取消通知 |
@@ -287,7 +282,7 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 - 启动必须消费一次新装载且未过期的 `attempt_id` 配置；旧 `/usv/automation_start` 不能直接重放无 owner 或已用过的配置。自定义 ROS 调试客户端也需提供 ID 并续约 owner。
 - trigger 在同一 `/usv/trigger_status` 发布流中先发 `sampling_context:<JSON>`，再发 `sampling_started`；Web 以该上下文归档，不再从航点存在与否猜来源。
 - 终态以 `/usv/automation_status.sampling_context` 的 attempt_id/source/FCU sample_id 关联；旧或无 ID 终态不能结束新 owned 采样。启动 ACK 前的匹配终态先缓存，启动获准后按 started→terminal 顺序处理；启动拒绝优先。
-- Web 的记录窗口准备和终态清理使用同一生命周期锁；网络启动 RPC 不持此锁。拒绝/取消启动只回滚本次窗口和本次新建文件，不关闭既有 survey/lab 文件；全局停止先发硬件 RPC，再处理记录 I/O。
+- Web 的记录窗口准备和终态清理使用同一生命周期锁；网络启动 RPC 不持此锁。拒绝/取消启动只回滚本次窗口和本次新建文件，不关闭既有 survey 文件；全局停止先发硬件 RPC，再处理记录 I/O。
 - 走航停止取消整个调度（含仅在旧间隔模式 `survey_continuous_mode=false` 下生效的两次采样间隔），不会自动启动下一轮。明确恢复需要重新开始走航。
 - `/usv/sampling_owner` 每秒续约本地 `attempt_id`（及任务级连续进样 `injection_session_id`）；有 ID 的自动化或进样会话超过 5 秒无匹配 owner 心跳则取消并锁存 `owner_lost`（空闲进样会话执行作用域隔离的 `PIDQUERY -> PUMP:OFF -> PUMP_OK:OFF` 停泵，不触碰无关校准）。旧 ID 心跳不续约新采样。Web 端以 2 Hz 续约自身启动的任务。`/usv/automation_status` 同步发布当前 `mission_injection_session_id`，发生 `operator_stop` 时两侧联动清理并锁存停机标志。
 - `/usv/fcu_sampling` 除投递飞控 `31021` 航点采样 START 外，还由 `usv_mavlink_router_bridge.py` 解析飞控 `STATUSTEXT`（规范化后精确匹配 `"mission complete"` 且不含 `USVE1:` 前缀）或 `MISSION_CURRENT`（`mission_state == 5`）转发为 `action="mission_complete"`，触发 `mavlink_trigger_node` 关闭 `auto_mission` 连续进样与仍在 `AUTO` 下的活动走航；仅当 `MISSION_CURRENT` 从 `mission_state` 为 `5`/`2`（或 `STATUSTEXT "Mission Complete"` 稳定至少 `2.0s`）状态迁移至 `mission_state == 3` 时才转发 `action="mission_restarted"` 解除完航闭锁（`DO_JUMP` 造成的航点序号回绕不再误触发重置）。`trigger` 在检查或完结阶段若检测到上锁（disarm），以 `reason="fcu_disarmed"` 取消并收尾。
@@ -320,8 +315,7 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 - 航点采样配置 CRUD。
 - 采样窗口 API：`GET /api/data/mission/<id>/samples`、`GET /api/data/mission/<id>/sample/<sample_id>`、`GET /api/data/mission/<id>/sample/<sample_id>/raw?limit=2000&offset=0`、`GET /api/data/mission/<id>/raw.csv`（含 1 起始 `loop_index` 与按任务共享 `CLOCK_MONOTONIC` 基准锚定的单调整数 `received_at_ms`）、`GET /api/data/mission/<id>/track.csv`（全任务无截断 GNSS 轨迹，优先流式读取 `raw/gnss_track.jsonl`，兼容回退 `track_points`，含任务前 10 分钟预缓存）、`POST /api/data/mission/<id>/sample/<sample_id>/manual-result`。
 - 整任务归档：`GET /api/data/mission/<id>/archive` 下载 ZIP，根目录 `mission_<id>/` 下包含 `mission.json`、`summary.csv`、`raw.csv`、`track.csv`、各采样窗口 JSONL/CSV 以及 `raw/gnss_track.jsonl`（若存在）。
-- 实验模式 Lab：`GET/POST /api/lab/config`（已纳入 MAVLink 电台 RPC `ros_radio` 白名单，可在地面站通过数传直接读写 `enabled`/`data_source` 等实验配置）、`POST /api/lab/start`、`POST /api/lab/stop`、`GET /api/lab/status`、`GET/POST /api/lab/water-area`、`POST /api/lab/mission`、`POST /api/lab/route/auto-scan`、`POST /api/lab/mission/import-qgc`。
-- 污染物 surface：`GET /api/data/mission/<id>/surface`、`GET /api/map/live/surface`，支持 `metric`、`size`、`power`、`include_lab`、`download`。
+- 污染物 surface：`GET /api/data/mission/<id>/surface`、`GET /api/map/live/surface`，支持 `metric`、`size`、`power`、`download`。
 - 日志列表、日志读取、日志下载。
 - 链路诊断、电台状态、bridge 诊断。
 - 系统健康：`GET /api/diagnostics/system`；Socket.IO 事件 `system_health`。
@@ -340,19 +334,15 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 |---|---|---|
 | 归档布局（`.zip`） | `mission_<id>/mission.json`、`summary.csv`、`raw.csv`、`track.csv`、`raw/gnss_track.jsonl` | 面向**所有**真实/实验记录任务导出（不仅限于连续走航） |
 | `received_at_ms` | `int`（`raw.csv` 与 `track.csv`） | 以同任务共享 `CLOCK_MONOTONIC` 基准（`anchor_mission_clock` 在 preroll 写入前初始化）锚定的单调整数毫秒，消除系统挂钟回跳漂移；窗口关闭后拒绝追加写帧，导出 `raw.csv` 按单个 `sample_window` 重置单调状态 |
-| `track.csv` 核心列 | `received_at_ms, received_at, wgs84_lat, wgs84_lng, alt, speed_mps, valid, gps_lost, preroll, position_source, simulated` | 含基于 `monotonic_ms` 的最多 10 分钟预缓存（`preroll=true`，缺省单调时间戳的旧缓存点不混入并被驱逐）及无效 fix / 诊断掉线边沿（`valid=false`、`gps_lost=true`、`position_source="gps_lost"`，隔离 `lab_sim` 诊断状态），经纬度留空；越界经纬度自动置为无效 |
+| `track.csv` 核心列 | `received_at_ms, received_at, wgs84_lat, wgs84_lng, alt, speed_mps, valid, gps_lost, preroll, position_source, simulated` | 含基于 `monotonic_ms` 的最多 10 分钟预缓存（`preroll=true`，缺省单调时间戳的旧缓存点不混入并被驱逐）及无效 fix / 诊断掉线边沿（`valid=false`、`gps_lost=true`、`position_source="gps_lost"`），经纬度留空；越界经纬度自动置为无效 |
 | $t_{\text{detect}}$ 与回推 | 桌面端 `microdroplet-spectrum-analyzer` | 人工圈选液滴高平台 $[t_0, t_1]$ 后，以段中点时间 $t_{\text{detect}} = (t_0 + t_1) / 2$ 减去持久化流体延迟 $\tau_1 + \tau_2$ 得到进样取水时刻，在 `track.csv`（限 `128 MiB`、优先匹配 `{base}_track.csv` 及 ZIP 内 `*_track.csv`、拒绝错选光谱 `raw.csv`）相邻有效点间按 WGS-84 线性插值（跨 ±180° 经线最短弧处理），并取高平台众数 `loop_index`（1 起始）；批量/热力图仅采信 `outcome` 为 `unknown`、`succeeded`、`stopped` 且非 `simulated` 的真实样本（拒绝 `cancelled`/`running`/`failed`），经 `Immediate` SQLite 事务入库，图谱交互支持 `Alt+ArrowLeft/Right` 切换定位点且不抢夺 MapLibre 焦点，弹窗提供「恢复默认参数」重置滞后设置 |
 
-## 坐标 Schema v2
+## 坐标变换工具
 
-实验模式坐标统一使用 schema v2 双坐标对，源码：`src/usv_ros/scripts/lib/lab_sim/coordinates.py`、`src/usv_ros/scripts/web_config_server.py`。
+坐标系转换工具位于 `src/usv_ros/scripts/lib/coordinates.py`、`src/usv_ros/scripts/web_config_server.py`，提供 WGS-84 与 GCJ-02 互转：
 
-- 实体结构：`{"coordinate_schema_version": 2, "wgs84": {lat,lng,alt?}, "gcj02": {lat,lng,alt?}}`。
 - WGS-84 是计算、持久化、航行、距离、ENU、污染场和 surface 的唯一真源；GCJ-02 仅用于高德底图显示。
-- Web 点击事件 `event.latlng` 标记 `input_crs=GCJ02` 提交；后端按迭代式 GCJ-02 -> WGS-84 反算得到真源，响应同时返回 `wgs84` 与 `gcj02`。
-- QGC 导入读取航点的 `wgs84`；`POST /api/lab/route/auto-scan` 返回双坐标航点与 `water_snapshot_hash`，`preview=true` 只生成不保存。
-- 旧版裸 `{lat,lng}` 配置按 GCJ-02 迁移到 schema v2，迁移幂等。
-- 旧实验航线接口 `/api/lab/route` 已废弃，由上述 `/api/lab/*` 接口取代。
+- 后端使用 `wgs84_to_gcj02` / `gcj02_to_wgs84` 与 `Coordinate` / `parse_coordinate` 进行坐标校验与显示投影。
 
 ## 污染物地图职责边界
 
@@ -361,20 +351,11 @@ trigger 的每个已识别请求都必须有明确结果：通道繁忙时除 `T
 - ArduPilot 负责采样航点导航、31021 握手和 `NAMED_VALUE_FLOAT` 载荷转发。污染物浓度、历史数据和热力图由 ROS 处理。
 - DetFirmware 只输出 raw code、电压、吸光度、valid、基线和健康状态，不输出污染物浓度。
 
-## 实验仿真液滴事件与科研导出
-
-源码：`src/usv_ros/scripts/lib/lab_sim/`、`src/usv_ros/scripts/mavlink_trigger_node.py`、`src/usv_ros/scripts/web_config_server.py`。
-
-- 模拟数据源下，每个定点采样生成一个有界液滴事件（`droplet_count` 截断到 `3..64`，默认 12）。事件聚合为一条记录：`/usv/lab_sim/sample_event` 发布 `droplets[]` 明细，`/usv/spectrometer_voltage` 发布聚合电压、吸光度、浓度。
-- 持久化粒度：一个事件 = 一次写入 = 一个 `data_point`；`data_point` 携带 `sample_event_id` 与 `droplet_count`。`data_points` 数量等于事件数，不等于液滴数。
-- 科研 surface 在版本化水域快照的 ENU 网格上生成 truth/reconstruction/error/voltage/absorbance/risk 六层，polygon 外严格 mask；`figure_export.export_surface_figure()` 导出 300 DPI PNG/TIFF、SVG/PDF 和 metadata（DPI 限 72..1200，尺寸 0.1..20 inch）。
-- 这些计算只在 ROS/Web 承载；ArduPilot、DetFirmware、QGC 不参与液滴生成、surface 计算或科研绘图。
-
 ## 检测装置串口协议
 
 safety1 成套更新要求：身份响应须包含 `CAP=WATCHDOG1`。上电禁止控制命令，先 `WATCHDOG:ARM`（先停止全部输出）再开始会话；ROS/Windows 每 500 ms 发 `WATCHDOG:KEEPALIVE`。超过 3000 ms 无心跳时停止 PID、校准、PID 测试、开环电机及进样泵，保持故障锁存。迟到心跳不解锁；重新连接/显式 ARM 后需重新发起任务。`STOPALL` 无条件停全部输出。诊断查询和停止命令不依赖 ARM。
 
-分光状态 bit4 (`0x10`) 表示压力测试合成帧，bit0 清零；接收端同时检查 bit4，不能仅按 bit0 判有效。帧长度不变。ROS 不把测试帧写入真实采样窗口；Windows 标记为无效。该标记不同于 ROS Lab 的显式模拟数据源。
+分光状态 bit4 (`0x10`) 表示压力测试合成帧，bit0 清零；接收端同时检查 bit4，不能仅按 bit0 判有效。帧长度不变。ROS 不把测试帧写入真实采样窗口；Windows 标记为无效。
 
 ROS/Windows 混合串口解析器均保留读取块末尾单独的 `0x55`，避免帧头跨读取边界时丢帧；联合黄金帧回归覆盖分片、坏校验与测试位。
 
